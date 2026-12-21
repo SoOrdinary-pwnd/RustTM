@@ -4,7 +4,9 @@ title RustTM build
 cd /d "%~dp0"
 rem Link the C runtime statically: RustTM then runs on PCs without the
 rem Visual C++ Redistributable (no "VCRUNTIME140.dll was not found").
-set "RUSTFLAGS=-C target-feature=+crt-static"
+rem --remap-path-prefix: the exe shows "~" and "." instead of this PC's folders
+rem (C:\Users\<name>\...) in its internal error messages.
+set "RUSTFLAGS=-C target-feature=+crt-static --remap-path-prefix=%USERPROFILE%=~ --remap-path-prefix=%CD%=."
 set "MODERN=1"
 
 echo === Updating Rust (needs 1.95 or newer) ===
@@ -62,6 +64,6 @@ exit /b 0
 
 :fail
 echo.
-echo Build failed. Copy the errors above and send them to Claude.
+echo Build failed. See the errors above.
 pause
 exit /b 1
