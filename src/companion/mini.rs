@@ -52,13 +52,12 @@ pub fn ui(ui: &mut Ui, _st: &mut MiniUi, v: &View) -> Vec<Action> {
 
     // header
     let hy = card.min.y + 18.0;
-    let logo = Rect::from_center_size(pos2(x0 + 7.0, hy), vec2(14.0, 14.0));
     let open = ui
-        .interact(Rect::from_min_max(pos2(x0 - 4.0, hy - 10.0), pos2(x0 + 70.0, hy + 10.0)), Id::unique("mini-open"), Sense::click())
+        .interact(Rect::from_min_max(pos2(x0 - 4.0, hy - 10.0), pos2(x0 + 80.0, hy + 10.0)), Id::unique("mini-open"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    icons::rusttm_logo(&p, logo);
-    let title = line(&p, "RustTM", semibold(11.5), if open.hovered() { fg() } else { dim() });
-    p.galley(pos2(logo.max.x + 6.0, hy - title.size().y / 2.0), title, fg());
+    // Plain title (click opens RustTM).
+    let title = line(&p, "Resources", semibold(11.5), if open.hovered() { fg() } else { dim() });
+    p.galley(pos2(x0, hy - title.size().y / 2.0), title, fg());
     if open.clicked() {
         actions.push(Action::OpenRustTm);
     }
