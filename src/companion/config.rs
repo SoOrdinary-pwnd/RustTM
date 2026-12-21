@@ -1,0 +1,241 @@
+//! Companion settings: `%APPDATA%\RustTM\companion.toml` (separate from the main app's
+//! settings, so both processes can change their own file without stepping on each other).
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use super::place::Placement;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum MiniCorner {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    /// Wherever the user dragged it (`mini_x`, `mini_y`).
+    Custom,
+}
+
+impl MiniCorner {
+    pub fn label(self) -> &'static str {
+        match self {
+            MiniCorner::TopLeft => "Top left",
+            MiniCorner::TopRight => "Top right",
+            MiniCorner::BottomLeft => "Bottom left",
+            MiniCorner::BottomRight => "Bottom right",
+            MiniCorner::Custom => "Where I dragged it",
+        }
+    }
+}
+
+/// An app button in the expanded island. `target` is a program / shortcut path, a URL,
+/// `shell:AppsFolder\<app id>` (Start menu apps, including Store apps), or one of the
+/// built-ins `rusttm:` and `claude:`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shortcut {
+    pub name: String,
+    pub target: String,
+}
+
+pub const RUSTTM_TARGET: &str = "rusttm:";
+pub const CLAUDE_TARGET: &str = "claude:";
+pub const MAX_SHORTCUTS: usize = 6;
+
+pub fn default_shortcuts() -> Vec<Shortcut> {
+    vec![
+        Shortcut { name: "RustTM".into(), target: RUSTTM_TARGET.into() },
+        Shortcut { name: "Claude".into(), target: CLAUDE_TARGET.into() },
+    ]
+}
+
+/// Saved island position on one monitor (`monitor` = device name like `\\.\DISPLAY1`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IslandSpot {
+    pub monitor: String,
+    pub place: Placement,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Keep the companion (tray icon, island, mini monitor) running when RustTM is closed.
+    pub background: bool,
+    pub island: bool,
+    pub island_hide_fullscreen: bool,
+    /// …except over games (fullscreen app using a lot of GPU / CPU): stay on top of those.
+    pub stay_over_games: bool,
+    pub island_stats: bool,
+    pub show_lyrics: bool,
+    pub show_weather: bool,
+    /// Empty = detect from the internet connection.
+    pub city: String,
+    pub fahrenheit: bool,
+    pub show_seconds: bool,
+    /// `None` = follow the Windows time format.
+    pub clock_24h: Option<bool>,
+    pub mini: bool,
+    pub mini_corner: MiniCorner,
+    /// Screen position (physical pixels) when `mini_corner` is `Custom`.
+    pub mini_x: i32,
+    pub mini_y: i32,
+    pub mini_hide_fullscreen: bool,
+    /// Optional path / URL used by the island's Claude button.
+    pub claude_target: String,
+    /// App buttons in the expanded island (in order, at most [`MAX_SHORTCUTS`]).
+    pub shortcuts: Vec<Shortcut>,
+    /// Power button (lock / sleep / restart / shut down) in the expanded island.
+    pub power_button: bool,
+    /// Use a tall, vertical island when it is docked to the left or right edge.
+    pub island_vertical: bool,
+    /// Lyric lines visible at once in the expanded island (3–7).
+    pub lyric_lines: u8,
+    /// Monitor the island is on (device name; empty = main display).
+    pub island_monitor: String,
+    /// Where the island sits on each monitor it has been on.
+    pub island_spots: Vec<IslandSpot>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            background: true,
+            island: true,
+            island_hide_fullscreen: true,
+            stay_over_games: true,
+            island_stats: true,
+            show_lyrics: true,
+            show_weather: true,
+            city: "Abu Dhabi".into(),
+            fahrenheit: false,
+            show_seconds: false,
+            clock_24h: None,
+            mini: false,
+            mini_corner: MiniCorner::TopRight,
+            mini_x: 0,
+            mini_y: 0,
+            mini_hide_fullscreen: false,
+            claude_target: String::new(),
+            shortcuts: default_shortcuts(),
+            power_button: true,
+            island_vertical: true,
+            lyric_lines: 4,
+            island_monitor: String::new(),
+            island_spots: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Saved position on `monitor` (default: top centre).
+    pub fn spot(&self, monitor: &str) -> Placement {
+        self.island_spots.iter().find(|s| s.monitor == monitor).map(|s| s.place).unwrap_or_default()
+    }
+
+    pub fn set_spot(&mut self, monitor: &str, place: Placement) {
+        self.island_monitor = monitor.to_string();
+        match self.island_spots.iter_mut().find(|s| s.monitor == monitor) {
+            Some(s) => s.place = place,
+            None => self.island_spots.push(IslandSpot { monitor: monitor.to_string(), place }),
+        }
+    }
+
+    /// Back to the top centre of the main display.
+    pub fn reset_island_position(&mut self) {
+        self.island_monitor.clear();
+        self.island_spots.clear();
+    }
+}
+
+fn path() -> Option<PathBuf> {
+    std::env::var("APPDATA").ok().map(|a| PathBuf::from(a).join("RustTM").join("companion.toml"))
+}
+
+impl Config {
+    pub fn load() -> Self {
+        path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| toml::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let Some(p) = path() else { return };
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        if let Ok(s) = toml::to_string_pretty(self) {
+            // write + rename so the other process never reads a half-written file
+            let tmp = p.with_extension("toml.tmp");
+            if std::fs::write(&tmp, s).is_ok() {
+                let _ = std::fs::rename(&tmp, &p);
+            }
+        }
+    }
+}
+
+// ---------------- "+" tile → app picker in RustTM's Settings ----------------
+
+fn add_request_path() -> Option<PathBuf> {
+    std::env::var("APPDATA").ok().map(|a| PathBuf::from(a).join("RustTM").join("island-add-app.request"))
+}
+
+/// The island's "+" tile was clicked: leave a note for RustTM's Settings page to open the
+/// "Add an app" picker (the page is opened right after with `--page settings`).
+pub fn request_add_shortcut() {
+    if let Some(p) = add_request_path() {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, b"1");
+    }
+}
+
+/// Settings page: was the picker asked for (in the last two minutes)? Consumes the note.
+pub fn take_add_request() -> bool {
+    let Some(p) = add_request_path() else { return false };
+    let Ok(meta) = std::fs::metadata(&p) else { return false };
+    let fresh = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 120);
+    let _ = std::fs::remove_file(&p);
+    fresh
+}
+
+/// Does the Windows short time format use a 24-hour clock ("HH:mm")?
+pub fn windows_uses_24h() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Control Panel\International")
+        .and_then(|k| k.get_value::<String, _>("sShortTime"))
+        .map(|f| f.contains('H'))
+        .unwrap_or(false)
+}
+
+// ---------------- start with Windows (HKCU Run) ----------------
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_VALUE: &str = "RustTM Background";
+
+pub fn start_with_windows() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN_KEY)
+        .and_then(|k| k.get_value::<String, _>(RUN_VALUE))
+        .is_ok()
+}
+
+pub fn set_start_with_windows(on: bool) -> bool {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE) else {
+        return false;
+    };
+    if on {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        key.set_value(RUN_VALUE, &format!("\"{}\" --background", exe.display())).is_ok()
+    } else {
+        key.delete_value(RUN_VALUE).is_ok() || !start_with_windows()
+    }
+}

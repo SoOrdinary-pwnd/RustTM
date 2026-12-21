@@ -1,0 +1,703 @@
+//! The companion's options, shown inside RustTM's Settings page. Saved to
+//! `%APPDATA%\RustTM\companion.toml`; a running companion is told to reload at once.
+//!
+//! Sections: Island · Music & lyrics · Shortcuts (pick any app for the island's dock) ·
+//! Power button · Weather & clock · Mini monitor · Background & startup.
+
+use std::collections::HashMap;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use egui::{Align, Color32, Layout, RichText, Sense, TextureHandle, Ui, vec2};
+
+use super::apps;
+use super::config::{self, Config, MAX_SHORTCUTS, MiniCorner, Shortcut};
+use crate::sys::companion::{self, Cmd};
+use crate::ui::util;
+
+const ADD: &str = "\u{E710}";
+const DOWN: &str = "\u{E74B}";
+
+type Rgba = Option<Arc<(usize, usize, Vec<u8>)>>;
+
+/// Background work for the shortcut editor (needs COM; never blocks the UI).
+#[derive(Default)]
+struct Shared {
+    apps: Option<Vec<apps::App>>,
+    icons: HashMap<String, Rgba>,
+    browsed: Option<(String, String)>,
+}
+
+enum Job {
+    ListApps,
+    Icon(String),
+    Browse,
+}
+
+struct Worker {
+    tx: Sender<Job>,
+    shared: Arc<Mutex<Shared>>,
+    asked: std::collections::HashSet<String>,
+    listing: bool,
+}
+
+impl Worker {
+    fn new(ctx: egui::Context) -> Self {
+        let shared: Arc<Mutex<Shared>> = Arc::default();
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        let sh = shared.clone();
+        let _ = std::thread::Builder::new().name("island-apps".into()).spawn(move || {
+            let _com = apps::ComGuard::new();
+            while let Ok(job) = rx.recv() {
+                match job {
+                    Job::ListApps => {
+                        let list = apps::installed_apps();
+                        if let Ok(mut s) = sh.lock() {
+                            s.apps = Some(list);
+                        }
+                    }
+                    Job::Icon(t) => {
+                        let icon = apps::icon(&t, 48).map(Arc::new);
+                        if let Ok(mut s) = sh.lock() {
+                            s.icons.insert(t, icon);
+                        }
+                    }
+                    Job::Browse => {
+                        let got = apps::browse_program();
+                        if let Ok(mut s) = sh.lock() {
+                            s.browsed = got;
+                        }
+                    }
+                }
+                ctx.request_repaint();
+            }
+        });
+        Worker { tx, shared, asked: Default::default(), listing: false }
+    }
+
+    fn icon(&mut self, target: &str) {
+        if self.asked.insert(target.to_string()) {
+            let _ = self.tx.send(Job::Icon(target.to_string()));
+        }
+    }
+}
+
+struct Cached {
+    cfg: Config,
+    mtime: Option<SystemTime>,
+    checked: Instant,
+    startup: bool,
+    city_edit: String,
+    claude_edit: String,
+    web_edit: String,
+    picker_open: bool,
+    /// The island's "+" tile asked for the picker: bring the Shortcuts section into view.
+    scroll_to_shortcuts: bool,
+    search: String,
+    worker: Option<Worker>,
+    textures: HashMap<String, TextureHandle>,
+}
+
+static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+
+fn file_mtime() -> Option<SystemTime> {
+    let p = std::env::var("APPDATA").ok()?;
+    std::fs::metadata(std::path::Path::new(&p).join("RustTM").join("companion.toml")).ok()?.modified().ok()
+}
+
+// ---------------- small widgets (same look as the rest of Settings) ----------------
+
+fn row_text(ui: &mut Ui, title: &str, desc: &str, tip: &str) {
+    ui.horizontal(|ui| {
+        ui.label(title).on_hover_text(tip);
+        util::info_icon(ui, tip);
+    });
+    if !desc.is_empty() {
+        ui.label(RichText::new(desc).small().weak());
+    }
+}
+
+fn row<R>(ui: &mut Ui, title: &str, desc: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut out = None;
+    ui.horizontal(|ui| {
+        let w = ui.available_width();
+        ui.vertical(|ui| {
+            ui.set_width((w * 0.55).max(200.0).min(w - 160.0).max(120.0));
+            row_text(ui, title, desc, tip);
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| out = Some(add(ui)));
+    });
+    ui.add_space(4.0);
+    out.expect("row content")
+}
+
+/// Windows 11 style on/off switch.
+fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
+    let h = 20.0;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(h * 2.0, h), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let t = ui.ctx().animate_bool_responsive(resp.id, *on);
+        let v = ui.visuals();
+        let accent = if ui.is_enabled() { v.hyperlink_color } else { v.weak_text_color() };
+        let r = rect.height() / 2.0;
+        let off = if v.dark_mode { Color32::from_white_alpha(150) } else { Color32::from_black_alpha(140) };
+        let p = ui.painter();
+        if *on {
+            p.rect_filled(rect, r, if resp.hovered() { accent.gamma_multiply(0.9) } else { accent });
+        } else {
+            let fill = if resp.hovered() { v.widgets.hovered.weak_bg_fill } else { v.widgets.inactive.weak_bg_fill };
+            p.rect(rect.shrink(0.5), r, fill, egui::Stroke::new(1.0, off), egui::StrokeKind::Inside);
+        }
+        let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
+        let knob = if *on { if v.dark_mode { Color32::BLACK } else { Color32::WHITE } } else { off };
+        p.circle_filled(egui::pos2(x, rect.center().y), if resp.hovered() { r * 0.56 } else { r * 0.46 }, knob);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn check(ui: &mut Ui, title: &str, desc: &str, tip: &str, value: &mut bool) -> bool {
+    row(ui, title, desc, tip, |ui| switch(ui, value).on_hover_text(tip).changed())
+}
+
+fn section(ui: &mut Ui, title: &str, tip: &str) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(util::strong(title));
+        if !tip.is_empty() {
+            util::info_icon(ui, tip);
+        }
+    });
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top() + 2.0, ui.visuals().widgets.noninteractive.bg_stroke);
+    ui.add_space(8.0);
+}
+
+// ---------------- the page ----------------
+
+pub fn ui(ui: &mut Ui) {
+    let Ok(mut guard) = CACHE.lock() else { return };
+    // Pick up changes the companion made itself (tray menu, dragging the island / mini monitor).
+    let stale = guard.as_ref().is_none_or(|c| c.checked.elapsed() > Duration::from_secs(1) && c.mtime != file_mtime());
+    if stale {
+        let cfg = Config::load();
+        let old = guard.take();
+        let (worker, textures) = old.map(|o| (o.worker, o.textures)).unwrap_or_default();
+        *guard = Some(Cached {
+            city_edit: cfg.city.clone(),
+            claude_edit: cfg.claude_target.clone(),
+            web_edit: String::new(),
+            picker_open: false,
+            scroll_to_shortcuts: false,
+            search: String::new(),
+            cfg,
+            mtime: file_mtime(),
+            checked: Instant::now(),
+            startup: config::start_with_windows(),
+            worker,
+            textures,
+        });
+    } else if let Some(c) = guard.as_mut()
+        && c.checked.elapsed() > Duration::from_secs(1)
+    {
+        c.checked = Instant::now();
+    }
+    let Some(c) = guard.as_mut() else { return };
+    if c.worker.is_none() {
+        c.worker = Some(Worker::new(ui.ctx().clone()));
+    }
+    // "+" on the island: open the app picker (one file check per frame, only on this page).
+    if config::take_add_request() {
+        open_picker(c);
+        c.scroll_to_shortcuts = true;
+    }
+    let before = c.cfg.clone();
+    let running = companion::is_running();
+    let mut reset = false;
+
+    // ---- island ----
+    section(ui, "Dynamic Island", "A black pill on your screen with the song playing, synced lyrics, time, weather, CPU / GPU, your apps and a power menu. Hover it to open it.");
+    check(
+        ui,
+        "Show the Dynamic Island",
+        "Hover it to expand; click empty space to open it.",
+        "Turns the island on or off (remembered across restarts). It shows the song playing in Spotify (or any app that uses Windows media controls), the time, the weather and CPU / GPU usage.",
+        &mut c.cfg.island,
+    );
+    ui.add_enabled_ui(c.cfg.island, |ui| {
+        row(
+            ui,
+            "Position",
+            "Drag the island anywhere (press and hold, or just drag). It snaps to edges and corners.",
+            "Press and hold the island (or drag it) to move it to any spot on any monitor. Near an edge or corner it snaps into place; its spot is remembered for each monitor. Right-click the island or use the tray menu to put it back.",
+            |ui| {
+                if ui.button(util::itext(util::ic::REFRESH, "Reset position")).on_hover_text("Back to the top centre of the main display").clicked() {
+                    reset = true;
+                }
+            },
+        );
+        check(
+            ui,
+            "Vertical when docked to a side",
+            "On the left or right edge, the island turns into a tall slim capsule.",
+            "When you drop the island at the left or right edge of the screen it switches to a vertical layout (art, time, weather and stats stacked), and opens as a vertical card. Turn off to keep it horizontal everywhere.",
+            &mut c.cfg.island_vertical,
+        );
+        check(
+            ui,
+            "Hide over fullscreen apps",
+            "Gets out of the way while a game or video is fullscreen.",
+            "While the app in front covers the whole screen (fullscreen videos, presentations), the island hides itself and comes back afterwards. Games are covered by the option below.",
+            &mut c.cfg.island_hide_fullscreen,
+        );
+        check(
+            ui,
+            "Stay on top of games",
+            "Fullscreen and borderless games keep the island (and mini monitor) on top.",
+            "When the fullscreen app is a game (it keeps the GPU or CPU busy), the island stays over it instead of hiding. While you play (mouse pointer hidden) clicks go straight through to the game, so it never takes a shot or turns the camera; in the game's menus you can use it as usual. Games in true exclusive fullscreen draw over every window: set them to borderless (or Windows' default fullscreen) to see the island.",
+            &mut c.cfg.stay_over_games,
+        );
+        check(
+            ui,
+            "Show CPU / GPU usage",
+            "Live CPU and GPU usage in the pill.",
+            "CPU and GPU usage in the slim island; CPU, GPU (with temperature) and RAM when it's open.",
+            &mut c.cfg.island_stats,
+        );
+    });
+
+    // ---- music & lyrics ----
+    section(ui, "Music & lyrics", "");
+    ui.add_enabled_ui(c.cfg.island, |ui| {
+        check(
+            ui,
+            "Show lyrics",
+            "Synced lyrics in the open island, like Spotify.",
+            "When you open the island, the lyrics scroll along with the song: the line being sung is bright, the others dimmed. Songs without lyrics just say \"No lyrics found\" (nothing is ever skipped). Lyrics come from LRCLIB (lrclib.net, free, no account) and are cached in %APPDATA%\\RustTM\\lyrics, so a song is only looked up once.",
+            &mut c.cfg.show_lyrics,
+        );
+        ui.add_enabled_ui(c.cfg.show_lyrics, |ui| {
+            row(
+                ui,
+                "Lines shown",
+                "How many lyric lines are visible at once.",
+                "More lines make the open island taller.",
+                |ui| {
+                    let mut n = c.cfg.lyric_lines.clamp(3, 7) as u32;
+                    if ui.add(egui::Slider::new(&mut n, 3..=7).show_value(true)).changed() {
+                        c.cfg.lyric_lines = n as u8;
+                    }
+                },
+            );
+        });
+    });
+
+    // ---- shortcuts ----
+    section(
+        ui,
+        "Shortcuts",
+        "App buttons at the bottom of the open island. Pick any app from your Start menu, a program file, or a website. The island's + tile (always there) opens this picker too; right-click a tile on the island to remove it.",
+    );
+    if std::mem::take(&mut c.scroll_to_shortcuts) {
+        ui.scroll_to_cursor(Some(Align::TOP));
+    }
+    shortcuts_editor(ui, c);
+
+    // ---- power ----
+    section(ui, "Power button", "");
+    check(
+        ui,
+        "Show the power button",
+        "Lock, Sleep, Restart and Shut down from the island.",
+        "Adds a power button next to your shortcuts. Click it, then pick Lock, Sleep, Restart or Shut down. Restart and Shut down always ask \"are you sure?\" first, and Windows still lets apps with unsaved work stop it. Nothing happens on hover.",
+        &mut c.cfg.power_button,
+    );
+
+    // ---- weather & clock ----
+    section(ui, "Weather & clock", "");
+    check(
+        ui,
+        "Show weather",
+        "Temperature and conditions in the island.",
+        "Current weather from Open-Meteo (open-meteo.com, free, no account), refreshed every 15 minutes.",
+        &mut c.cfg.show_weather,
+    );
+    ui.add_enabled_ui(c.cfg.show_weather, |ui| {
+        row(
+            ui,
+            "City",
+            "Leave empty to detect it from your internet connection.",
+            "Type a city (e.g. \"Abu Dhabi\") and press Enter. When empty, the approximate location of your internet connection is looked up once per start (ipapi.co / ipwho.is); if that fails, Abu Dhabi is used.",
+            |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut c.city_edit).hint_text("Automatic").desired_width(170.0));
+                if r.lost_focus() && c.city_edit.trim() != c.cfg.city {
+                    c.cfg.city = c.city_edit.trim().to_string();
+                }
+            },
+        );
+        row(ui, "Units", "Temperature unit.", "Celsius (°C) or Fahrenheit (°F).", |ui| {
+            if ui.selectable_label(c.cfg.fahrenheit, "°F").on_hover_text("Fahrenheit").clicked() {
+                c.cfg.fahrenheit = true;
+            }
+            if ui.selectable_label(!c.cfg.fahrenheit, "°C").on_hover_text("Celsius").clicked() {
+                c.cfg.fahrenheit = false;
+            }
+        });
+    });
+    check(
+        ui,
+        "Show seconds",
+        "Clock with seconds (redraws once a second).",
+        "Adds seconds to the island's clock. The island then redraws once per second instead of once per minute — still tiny, but off is the lightest.",
+        &mut c.cfg.show_seconds,
+    );
+    row(
+        ui,
+        "Clock format",
+        "12-hour (2:05 PM) or 24-hour (14:05).",
+        "\"Windows\" follows your Windows time format (Settings → Time & language → Language & region).",
+        |ui| {
+            for (label, v, tip) in [("24-hour", Some(true), "14:05"), ("12-hour", Some(false), "2:05 PM"), ("Windows", None, "Same as the Windows clock")] {
+                if ui.selectable_label(c.cfg.clock_24h == v, label).on_hover_text(tip).clicked() {
+                    c.cfg.clock_24h = v;
+                }
+            }
+        },
+    );
+
+    // ---- mini monitor ----
+    section(ui, "Mini monitor", "");
+    check(
+        ui,
+        "Show the mini monitor",
+        "Small always-on-top card with CPU, GPU and RAM.",
+        "A small glass card that stays on top of other windows with CPU, GPU (and temperature) and RAM usage and 60-second graphs. Drag it anywhere; right-click it for corner positions.",
+        &mut c.cfg.mini,
+    );
+    ui.add_enabled_ui(c.cfg.mini, |ui| {
+        row(
+            ui,
+            "Position",
+            if c.cfg.mini_corner == MiniCorner::Custom { "Custom spot (dragged). Pick a corner to reset." } else { "Corner of the main screen." },
+            "Where the mini monitor sits. You can also drag it anywhere; it snaps to a corner when you drop it close to one.",
+            |ui| {
+                egui::ComboBox::from_id_salt("companion-mini-corner").selected_text(c.cfg.mini_corner.label()).show_ui(ui, |ui| {
+                    for corner in [MiniCorner::TopRight, MiniCorner::TopLeft, MiniCorner::BottomRight, MiniCorner::BottomLeft] {
+                        ui.selectable_value(&mut c.cfg.mini_corner, corner, corner.label());
+                    }
+                });
+            },
+        );
+        check(
+            ui,
+            "Hide over fullscreen apps",
+            "Off = stays visible as an overlay in borderless games.",
+            "Leave this off to use the mini monitor as an in-game overlay (works with borderless / windowed fullscreen; exclusive fullscreen games draw over everything). Turn it on to hide it while something is fullscreen.",
+            &mut c.cfg.mini_hide_fullscreen,
+        );
+    });
+
+    // ---- background ----
+    section(ui, "Background & startup", "");
+    let mut bg = c.cfg.background;
+    if check(
+        ui,
+        "Keep running in the background",
+        if running { "Running now: tray icon, island and mini monitor stay when RustTM is closed." } else { "Not running right now." },
+        "RustTM's small companion (tray icon next to the clock, Dynamic Island, mini monitor) keeps running after you close the main window. It uses no GPU and little memory; closing the main window frees everything the full app used.",
+        &mut bg,
+    ) {
+        c.cfg.background = bg;
+        if !bg && c.startup {
+            config::set_start_with_windows(false);
+            c.startup = false;
+        }
+    }
+    ui.add_enabled_ui(c.cfg.background, |ui| {
+        let mut st = c.startup;
+        if check(
+            ui,
+            "Start with Windows",
+            "Start the island and tray icon when you sign in.",
+            "Adds \"RustTM Background\" to your sign-in apps (HKCU Run), so the tray icon and the Dynamic Island are there right after you sign in. You can also turn it off in Task Manager → Startup apps.",
+            &mut st,
+        ) && config::set_start_with_windows(st)
+        {
+            c.startup = st;
+        }
+    });
+
+    if reset {
+        c.cfg.reset_island_position();
+    }
+    if c.cfg != before {
+        c.cfg.save();
+        c.mtime = file_mtime();
+        if !c.cfg.background && before.background {
+            companion::send(Cmd::Exit);
+        } else if running {
+            companion::send(Cmd::Reload);
+        } else if c.cfg.background || c.cfg.mini {
+            companion::start();
+        }
+    }
+}
+
+// ---------------- shortcuts ----------------
+
+/// Texture for an icon from the worker (or None while loading / when there is none).
+fn icon_tex(ui: &Ui, c: &mut Cached, target: &str) -> Option<egui::TextureId> {
+    if let Some(t) = c.textures.get(target) {
+        return Some(t.id());
+    }
+    let w = c.worker.as_mut()?;
+    w.icon(target);
+    let img = w.shared.lock().ok()?.icons.get(target).cloned()??;
+    let (iw, ih, rgba) = &*img;
+    let tex = ui.ctx().load_texture(format!("app-{target}"), egui::ColorImage::from_rgba_unmultiplied([*iw, *ih], rgba), egui::TextureOptions::LINEAR);
+    let id = tex.id();
+    c.textures.insert(target.to_string(), tex);
+    Some(id)
+}
+
+fn shortcut_icon(ui: &mut Ui, c: &mut Cached, target: &str, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let p = ui.painter();
+    match target {
+        config::RUSTTM_TARGET => super::icons::rusttm_logo(p, rect),
+        config::CLAUDE_TARGET => super::icons::claude_logo(p, rect.center(), size * 0.42, super::icons::CLAUDE),
+        t if apps::is_url(t) => {
+            let col = ui.visuals().text_color();
+            super::icons::globe(p, rect.center(), size * 0.85, col);
+        }
+        t => match icon_tex(ui, c, t) {
+            Some(id) => {
+                ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                let col = ui.visuals().weak_text_color();
+                super::icons::app(ui.painter(), rect.center(), size * 0.8, col);
+            }
+        },
+    }
+}
+
+fn describe(target: &str) -> String {
+    match target {
+        config::RUSTTM_TARGET => "Opens RustTM".into(),
+        config::CLAUDE_TARGET => "Opens the Claude app (or claude.ai)".into(),
+        t if t.starts_with("shell:AppsFolder\\") => "Start menu app".into(),
+        t => t.to_string(),
+    }
+}
+
+fn shortcuts_editor(ui: &mut Ui, c: &mut Cached) {
+    let n = c.cfg.shortcuts.len();
+    let mut swap: Option<(usize, usize)> = None;
+    let mut remove: Option<usize> = None;
+    if n == 0 {
+        ui.label(RichText::new("No shortcuts. Add an app below.").weak());
+    }
+    for i in 0..n {
+        let sc = c.cfg.shortcuts[i].clone();
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    shortcut_icon(ui, c, &sc.target, 24.0);
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(&sc.name);
+                        ui.label(RichText::new(describe(&sc.target)).small().weak()).on_hover_text(&sc.target);
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if util::icon_button(ui, util::ic::DELETE, "Remove from the island").clicked() {
+                            remove = Some(i);
+                        }
+                        ui.add_enabled_ui(i + 1 < n, |ui| {
+                            if util::icon_button(ui, DOWN, "Move right (later in the dock)").clicked() {
+                                swap = Some((i, i + 1));
+                            }
+                        });
+                        ui.add_enabled_ui(i > 0, |ui| {
+                            if util::icon_button(ui, util::ic::UP, "Move left (earlier in the dock)").clicked() {
+                                swap = Some((i - 1, i));
+                            }
+                        });
+                    });
+                });
+            });
+        ui.add_space(4.0);
+    }
+    if let Some((a, b)) = swap {
+        c.cfg.shortcuts.swap(a, b);
+    }
+    if let Some(i) = remove {
+        c.cfg.shortcuts.remove(i);
+    }
+
+    let full = c.cfg.shortcuts.len() >= MAX_SHORTCUTS;
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(!full, |ui| {
+            if ui
+                .button(util::itext(ADD, "Add app…"))
+                .on_hover_text("Pick from the apps in your Start menu (Store apps too)")
+                .clicked()
+            {
+                open_picker(c);
+            }
+            if ui.button(util::itext(util::ic::FOLDER, "Browse for a program…")).on_hover_text("Choose an .exe or a shortcut file").clicked()
+                && let Some(w) = c.worker.as_mut()
+            {
+                let _ = w.tx.send(Job::Browse);
+            }
+        });
+        if ui.button("Restore defaults").on_hover_text("RustTM and Claude").clicked() {
+            c.cfg.shortcuts = config::default_shortcuts();
+        }
+    });
+    ui.add_enabled_ui(!full, |ui| {
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut c.web_edit).hint_text("Website, e.g. youtube.com").desired_width(220.0));
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button(util::itext(util::ic::WORLD, "Add website")).clicked() || enter) && !c.web_edit.trim().is_empty() {
+                let mut url = c.web_edit.trim().to_string();
+                if !apps::is_url(&url) {
+                    url = format!("https://{url}");
+                }
+                let name = url.trim_start_matches("https://").trim_start_matches("http://").trim_start_matches("www.");
+                let name = name.split('/').next().unwrap_or(name).to_string();
+                add_shortcut(&mut c.cfg, Shortcut { name, target: url });
+                c.web_edit.clear();
+            }
+        });
+    });
+    if full {
+        ui.label(RichText::new(format!("The island has room for {MAX_SHORTCUTS} apps. Remove one to add another.")).small().weak());
+    }
+    // A program picked in the Browse dialog.
+    let browsed = c.worker.as_ref().and_then(|w| w.shared.lock().ok().and_then(|mut s| s.browsed.take()));
+    if let Some((name, path)) = browsed {
+        add_shortcut(&mut c.cfg, Shortcut { name, target: path });
+        c.picker_open = false;
+    }
+    if c.cfg.shortcuts.iter().any(|s| s.target == config::CLAUDE_TARGET) {
+        row(
+            ui,
+            "Claude button opens",
+            "Empty = the Claude app if installed, otherwise claude.ai.",
+            "What the Claude button opens. Leave empty to use the Claude desktop app (or claude.ai in your browser when it isn't installed), or enter a program path or web address. Press Enter to save.",
+            |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut c.claude_edit).hint_text("Automatic").desired_width(170.0));
+                if r.lost_focus() && c.claude_edit.trim() != c.cfg.claude_target {
+                    c.cfg.claude_target = c.claude_edit.trim().to_string();
+                }
+            },
+        );
+    }
+    if c.picker_open {
+        picker(ui, c);
+    }
+}
+
+fn open_picker(c: &mut Cached) {
+    c.picker_open = true;
+    c.search.clear();
+    if let Some(w) = c.worker.as_mut()
+        && !w.listing
+    {
+        w.listing = true;
+        let _ = w.tx.send(Job::ListApps);
+    }
+}
+
+fn add_shortcut(cfg: &mut Config, sc: Shortcut) {
+    if cfg.shortcuts.len() < MAX_SHORTCUTS && !cfg.shortcuts.iter().any(|s| s.target == sc.target) {
+        cfg.shortcuts.push(sc);
+    }
+}
+
+/// "Add app" window: every Start menu app with its icon, and a search box.
+fn picker(ui: &mut Ui, c: &mut Cached) {
+    let ctx = ui.ctx().clone();
+    let mut open = true;
+    let mut chosen: Option<apps::App> = None;
+    egui::Window::new("Add an app to the island")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_size(vec2(420.0, 480.0))
+        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+        .show(&ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(util::ic::SEARCH).family(util::icons()));
+                ui.add(egui::TextEdit::singleline(&mut c.search).hint_text("Search apps").desired_width(f32::INFINITY))
+                    .request_focus();
+            });
+            ui.horizontal(|ui| {
+                if ui.button(util::itext(util::ic::FOLDER, "Browse for a program…")).on_hover_text("Choose an .exe or a shortcut file").clicked()
+                    && let Some(w) = c.worker.as_mut()
+                {
+                    let _ = w.tx.send(Job::Browse);
+                }
+                ui.label(RichText::new("Websites: use \"Add website\" under Shortcuts.").small().weak());
+            });
+            if c.cfg.shortcuts.len() >= MAX_SHORTCUTS {
+                ui.label(
+                    RichText::new(format!("The island has room for {MAX_SHORTCUTS} apps. Remove one (✕ under Shortcuts) to add another."))
+                        .color(ui.visuals().warn_fg_color),
+                );
+            }
+            ui.add_space(6.0);
+            let list = c.worker.as_ref().and_then(|w| w.shared.lock().ok().and_then(|s| s.apps.clone()));
+            let Some(list) = list else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Reading your Start menu…");
+                });
+                return;
+            };
+            let q = c.search.trim().to_lowercase();
+            let matches: Vec<&apps::App> = list.iter().filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q)).collect();
+            if matches.is_empty() {
+                ui.label(RichText::new("No apps match. Try \"Browse for a program…\" instead.").weak());
+            }
+            let row_h = 34.0;
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, matches.len(), |ui, range| {
+                for a in &matches[range] {
+                    let added = c.cfg.shortcuts.iter().any(|s| s.target == a.target);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, 6.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                    }
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 5.0))).layout(Layout::left_to_right(Align::Center)));
+                    shortcut_icon(&mut child, c, &a.target, 24.0);
+                    child.add_space(8.0);
+                    child.label(&a.name);
+                    if added {
+                        child.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(RichText::new("Added").small().weak());
+                        });
+                    }
+                    if resp.clicked() && !added {
+                        chosen = Some((*a).clone());
+                    }
+                }
+            });
+        });
+    if let Some(a) = chosen {
+        add_shortcut(&mut c.cfg, Shortcut { name: a.name, target: a.target });
+        open = false;
+    }
+    if !open {
+        c.picker_open = false;
+    }
+}

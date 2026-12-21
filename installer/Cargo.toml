@@ -1,0 +1,36 @@
+[package]
+name = "rusttm-setup"
+description = "RustTM Setup - one-click installer for RustTM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "rusttm-setup"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.38"
+raw-window-handle = "0.6"
+winreg = "0.56"
+miniz_oxide = "0.8"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+]
+
+[build-dependencies]
+embed-resource = "3"
+miniz_oxide = "0.8"

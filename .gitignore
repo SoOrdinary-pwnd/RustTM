@@ -1,0 +1,21 @@
+# Build output (contains the private signing key target\signing\RustTM.pfx)
+/target
+/dist
+
+# Never commit keys, certificates, secrets or logs
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.password
+.env
+.env.*
+*.log
+
+# Editor / OS clutter
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini

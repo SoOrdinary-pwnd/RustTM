@@ -1,0 +1,434 @@
+//! Small Win32 helpers: window enumeration, elevation, shell actions.
+
+use std::collections::HashMap;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
+
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, SW_SHOWNORMAL, WINDOW_EX_STYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+};
+use windows::core::{BOOL, HSTRING, PCWSTR, w};
+
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Window classes that are never "apps" (shell surfaces, overlays, IME hosts).
+const NOT_APP_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "Internet Explorer_Hidden",
+    "ForegroundStaging",
+    "MultitaskingViewFrame",
+    "XamlExplorerHostIslandWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+    "Shell_InputSwitchTopLevelWindow",
+    "NotifyIconOverflowWindow",
+    "ThumbnailDeviceHelperWnd",
+    "EdgeUiInputTopWndClass",
+    "EdgeUiInputWndClass",
+    "ApplicationManager_DesktopShellWindow",
+    "CEF-OSC-WIDGET",
+    "NVOpenGLPbuffer",
+    "IME",
+    "MSCTFIME UI",
+    "tooltips_class32",
+];
+
+fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let r = unsafe {
+        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, std::mem::size_of::<u32>() as u32)
+    };
+    r.is_ok() && cloaked != 0
+}
+
+/// Would this top-level window show up as an app in Task Manager / the taskbar?
+fn is_app_window(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || is_cloaked(hwnd) {
+            return false;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        let app_window = ex.contains(WS_EX_APPWINDOW);
+        if !app_window {
+            if ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) {
+                return false;
+            }
+            if GetWindow(hwnd, GW_OWNER).map(|h| !h.is_invalid()).unwrap_or(false) {
+                return false;
+            }
+        }
+        // Click-through layered windows are overlays (game/GPU overlays, notifications).
+        if ex.contains(WS_EX_TRANSPARENT) && ex.contains(WS_EX_LAYERED) {
+            return false;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return false;
+        }
+        if !IsIconic(hwnd).as_bool() && (r.right - r.left < 2 || r.bottom - r.top < 2) {
+            return false;
+        }
+        if GetWindowTextLengthW(hwnd) <= 0 {
+            return false;
+        }
+    }
+    let class = class_name(hwnd);
+    !NOT_APP_CLASSES.iter().any(|c| c.eq_ignore_ascii_case(&class))
+}
+
+fn window_title(hwnd: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..(n.max(0) as usize).min(buf.len())]).trim().to_string()
+    }
+}
+
+/// For a UWP frame window (ApplicationFrameHost), the PID of the hosted app.
+fn uwp_hosted_pid(frame: HWND, frame_pid: u32) -> Option<u32> {
+    struct Find {
+        frame_pid: u32,
+        found: u32,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let f = &mut *(lparam.0 as *mut Find);
+            let pid = window_pid(hwnd);
+            if pid != 0 && pid != f.frame_pid && class_name(hwnd) == "Windows.UI.Core.CoreWindow" {
+                f.found = pid;
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+    }
+    let mut f = Find { frame_pid, found: 0 };
+    unsafe {
+        let _ = EnumChildWindows(Some(frame), Some(cb), LPARAM(&mut f as *mut _ as isize));
+    }
+    (f.found != 0).then_some(f.found)
+}
+
+/// PIDs that own a real app window -> window title.
+/// Same rules as Task Manager's "Apps": visible, not cloaked, not a tool window,
+/// unowned (or WS_EX_APPWINDOW), non-zero size and a title.
+pub fn app_windows() -> HashMap<u32, String> {
+    let mut map: HashMap<u32, String> = HashMap::new();
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let map = &mut *(lparam.0 as *mut HashMap<u32, String>);
+            if !is_app_window(hwnd) {
+                return BOOL(1);
+            }
+            let mut pid = window_pid(hwnd);
+            if pid == 0 {
+                return BOOL(1);
+            }
+            if class_name(hwnd) == "ApplicationFrameWindow"
+                && let Some(p) = uwp_hosted_pid(hwnd, pid)
+            {
+                pid = p;
+            }
+            let title = window_title(hwnd);
+            if !title.is_empty() {
+                map.entry(pid).or_insert(title);
+            }
+            BOOL(1)
+        }
+    }
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut map as *mut _ as isize));
+    }
+    map
+}
+
+#[repr(C)]
+#[allow(non_snake_case)]
+struct PerformanceInformation {
+    cb: u32,
+    CommitTotal: usize,
+    CommitLimit: usize,
+    CommitPeak: usize,
+    PhysicalTotal: usize,
+    PhysicalAvailable: usize,
+    SystemCache: usize,
+    KernelTotal: usize,
+    KernelPaged: usize,
+    KernelNonpaged: usize,
+    PageSize: usize,
+    HandleCount: u32,
+    ProcessCount: u32,
+    ThreadCount: u32,
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct FileTime {
+    lo: u32,
+    hi: u32,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn K32GetPerformanceInfo(info: *mut PerformanceInformation, cb: u32) -> i32;
+    fn GetSystemTimeAsFileTime(ft: *mut FileTime);
+    fn FileTimeToLocalFileTime(ft: *const FileTime, local: *mut FileTime) -> i32;
+}
+
+/// Threads, handles, commit charge, cache and pools (GetPerformanceInfo).
+pub fn perf_info() -> Option<crate::model::SysPerf> {
+    let mut p: PerformanceInformation = unsafe { std::mem::zeroed() };
+    p.cb = std::mem::size_of::<PerformanceInformation>() as u32;
+    if unsafe { K32GetPerformanceInfo(&mut p, p.cb) } == 0 {
+        return None;
+    }
+    let page = p.PageSize as u64;
+    Some(crate::model::SysPerf {
+        threads: p.ThreadCount,
+        handles: p.HandleCount,
+        commit_total: p.CommitTotal as u64 * page,
+        commit_limit: p.CommitLimit as u64 * page,
+        cached: p.SystemCache as u64 * page,
+        paged_pool: p.KernelPaged as u64 * page,
+        nonpaged_pool: p.KernelNonpaged as u64 * page,
+    })
+}
+
+/// Local time zone offset from UTC in seconds (positive east of UTC).
+pub fn local_offset_secs() -> i64 {
+    unsafe {
+        let mut utc = FileTime::default();
+        let mut local = FileTime::default();
+        GetSystemTimeAsFileTime(&mut utc);
+        if FileTimeToLocalFileTime(&utc, &mut local) == 0 {
+            return 0;
+        }
+        let u = ((utc.hi as i64) << 32) | utc.lo as i64;
+        let l = ((local.hi as i64) << 32) | local.lo as i64;
+        // 100 ns units, rounded to whole minutes.
+        ((l - u) / 10_000_000 / 60) * 60
+    }
+}
+
+/// Network adapter alias ("Ethernet 2") -> driver description ("TAP-Windows Adapter V9").
+pub fn net_adapter_descriptions() -> HashMap<String, String> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+    const CLASS: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}";
+    const NET: &str = r"SYSTEM\CurrentControlSet\Control\Network\{4D36E972-E325-11CE-BFC1-08002BE10318}";
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let mut by_guid: HashMap<String, String> = HashMap::new();
+    if let Ok(class) = hklm.open_subkey_with_flags(CLASS, KEY_READ) {
+        for sub in class.enum_keys().flatten() {
+            if let Ok(k) = class.open_subkey_with_flags(&sub, KEY_READ) {
+                let guid: Result<String, _> = k.get_value("NetCfgInstanceId");
+                let desc: Result<String, _> = k.get_value("DriverDesc");
+                if let (Ok(g), Ok(d)) = (guid, desc) {
+                    by_guid.insert(g.to_lowercase(), d);
+                }
+            }
+        }
+    }
+    let mut out = HashMap::new();
+    if let Ok(net) = hklm.open_subkey_with_flags(NET, KEY_READ) {
+        for guid in net.enum_keys().flatten() {
+            let name: Result<String, _> =
+                net.open_subkey_with_flags(format!("{guid}\\Connection"), KEY_READ).and_then(|k| k.get_value("Name"));
+            if let (Ok(name), Some(desc)) = (name, by_guid.get(&guid.to_lowercase())) {
+                out.insert(name, desc.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Virtual / VPN / hypervisor adapters (by alias, description or MAC vendor prefix).
+pub fn is_virtual_adapter(alias: &str, desc: &str, mac: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "virtual", "virtualbox", "hyper-v", "vethernet", "vmware", "vpn", "tap-", "tap ", "tun", "wireguard",
+        "wintun", "npcap", "loopback", "isatap", "teredo", "6to4", "wan miniport", "pseudo", "tailscale",
+        "zerotier", "openvpn", "nordlynx", "hamachi", "radmin", "wi-fi direct", "kernel debug", "bluetooth",
+        "parallels", "docker", "wsl",
+    ];
+    let a = alias.to_lowercase();
+    let d = desc.to_lowercase();
+    if WORDS.iter().any(|w| a.contains(w) || d.contains(w)) {
+        return true;
+    }
+    let m = mac.to_lowercase().replace('-', ":");
+    const OUI: &[&str] = &[
+        "00:15:5d", "08:00:27", "0a:00:27", "00:50:56", "00:0c:29", "00:05:69", "00:1c:14", "00:1c:42", "00:ff:",
+        "02:50:41", "00:03:ff",
+    ];
+    OUI.iter().any(|o| m.starts_with(o))
+}
+
+pub fn foreground_pid() -> Option<u32> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0).then_some(pid)
+    }
+}
+
+pub fn is_admin() -> bool {
+    unsafe { IsUserAnAdmin().as_bool() }
+}
+
+/// Relaunch this exe elevated (UAC prompt). Returns true if the prompt was accepted.
+pub fn relaunch_as_admin() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = HSTRING::from(exe.as_os_str());
+    let r = unsafe {
+        ShellExecuteW(None, w!("runas"), &exe, w!("--elevated"), PCWSTR::null(), SW_SHOWNORMAL)
+    };
+    r.0 as isize > 32
+}
+
+pub fn open_file_location(path: &Path) {
+    let _ = Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
+}
+
+pub fn open_url(url: &str) {
+    let url = HSTRING::from(url);
+    unsafe {
+        ShellExecuteW(None, w!("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+pub fn open_target(target: &str) {
+    let t = HSTRING::from(target);
+    unsafe {
+        ShellExecuteW(None, w!("open"), &t, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+pub fn search_online(term: &str) {
+    let q: String = term
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+            b' ' => "+".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    open_url(&format!("https://www.bing.com/search?q={q}"));
+}
+
+/// Run a console command with no window flash; returns stdout.
+pub fn run_hidden(program: &str, args: &[&str]) -> std::io::Result<String> {
+    let out = Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Windows dark/light preference and accent color from the registry.
+pub fn system_prefers_light() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+        .and_then(|k| k.get_value::<u32, _>("AppsUseLightTheme"))
+        .map(|v| v != 0)
+        .unwrap_or(false)
+}
+
+/// Accent color as (r, g, b).
+pub fn accent_color() -> Option<(u8, u8, u8)> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    let v = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\DWM")
+        .and_then(|k| k.get_value::<u32, _>("AccentColor"))
+        .ok()?;
+    // Stored as 0xAABBGGRR
+    Some(((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8))
+}
+
+/// Start `exe args` as the normal (non-elevated) user, even from an elevated RustTM: asks
+/// Explorer's desktop to run it (Explorer runs un-elevated), so programs opened from the
+/// Dynamic Island don't inherit administrator rights. Falls back to a plain start.
+pub fn spawn_unelevated(exe: &Path, args: &str) -> bool {
+    if !is_admin() {
+        return Command::new(exe).args(args.split_whitespace()).spawn().is_ok();
+    }
+    let exe_s = exe.display().to_string();
+    let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
+    let args_s = args.to_string();
+    let via_shell = std::thread::spawn(move || shell_execute_as_user(&exe_s, &args_s, &dir).is_ok())
+        .join()
+        .unwrap_or(false);
+    via_shell || Command::new(exe).args(args.split_whitespace()).spawn().is_ok()
+}
+
+fn shell_execute_as_user(file: &str, args: &str, dir: &str) -> windows::core::Result<()> {
+    use windows::Win32::System::Com::{
+        CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch,
+        IServiceProvider,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellView, IShellWindows, SID_STopLevelBrowser,
+        SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    };
+    use windows::core::{BSTR, Interface};
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let r = (|| {
+            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+            let empty = VARIANT::default();
+            let mut hwnd = 0i32;
+            let disp = windows.FindWindowSW(&empty, &empty, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+            let sp: IServiceProvider = disp.cast()?;
+            let browser: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser)?;
+            let view: IShellView = browser.QueryActiveShellView()?;
+            let bg: IDispatch = view.GetItemObject(SVGIO_BACKGROUND)?;
+            let folder_view: IShellFolderViewDual = bg.cast()?;
+            let shell: IShellDispatch2 = folder_view.Application()?.cast()?;
+            shell.ShellExecute(
+                &BSTR::from(file),
+                &VARIANT::from(BSTR::from(args)),
+                &VARIANT::from(BSTR::from(dir)),
+                &VARIANT::from(BSTR::from("open")),
+                &VARIANT::from(1i32), // SW_SHOWNORMAL (the companion shows its own windows)
+            )
+        })();
+        if init.is_ok() {
+            CoUninitialize();
+        }
+        r
+    }
+}
