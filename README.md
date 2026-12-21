@@ -7,6 +7,16 @@ It can replace Windows Task Manager, and comes with a Dynamic Island, Gaming Mod
 
 No telemetry, no account, no ads.
 
+![Processes](docs/screenshots/processes.png)
+
+| Performance | Settings and themes |
+|---|---|
+| ![Performance](docs/screenshots/performance.png) | ![Settings](docs/screenshots/settings.png) |
+
+| Dynamic Island | Mini monitor |
+|---|---|
+| ![Dynamic Island](docs/screenshots/dynamic-island.png) | ![Mini monitor](docs/screenshots/mini-monitor.png) |
+
 ## Features
 
 **Processes**
