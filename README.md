@@ -1,11 +1,19 @@
-# RustTM
+<p align="center">
+  <img src="docs/logo.png" width="112" alt="RustTM logo">
+</p>
 
-A fast, lightweight task manager for Windows 10 and 11, written entirely in Rust.
-It can replace Windows Task Manager, and comes with a Dynamic Island, Gaming Mode and a one-click installer.
+<h1 align="center">RustTM</h1>
 
-**[⬇ Download the latest RustTM-Setup.exe](https://github.com/SoOrdinary-pwnd/RustTM/releases/latest)**
+<p align="center">
+  A fast, lightweight task manager for Windows 10 and 11, written entirely in Rust.<br>
+  It can replace Windows Task Manager, and comes with a Dynamic Island, Gaming Mode and a one-click installer.
+</p>
 
-No telemetry, no account, no ads.
+<p align="center">
+  <a href="https://github.com/SoOrdinary-pwnd/RustTM/releases/latest"><b>⬇ Download the latest RustTM-Setup.exe</b></a>
+</p>
+
+<p align="center">No telemetry, no account, no ads.</p>
 
 ![Processes](docs/screenshots/processes.png)
 

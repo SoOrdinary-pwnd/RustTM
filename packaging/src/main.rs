@@ -1,6 +1,8 @@
 //! `rusttm-pack <layout dir>`: writes the RustTM.ContextMenu sparse package layout
 //! (AppxManifest.xml + logo PNGs) that build.bat / packaging/build-package.ps1 then packs
 //! with makeappx.exe and signs with signtool.exe. Pure Rust, no SDK needed for this step.
+//!
+//! `rusttm-pack --logo <size> <file.png>`: saves the RustTM logo as a PNG (e.g. for the README).
 
 use std::path::PathBuf;
 
@@ -10,6 +12,23 @@ mod icon;
 const MANIFEST: &str = include_str!("../AppxManifest.xml");
 
 fn main() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--logo") {
+        let size = args.get(1).and_then(|s| s.to_str()?.parse::<usize>().ok()).filter(|n| (16..=2048).contains(n));
+        let (Some(size), Some(path)) = (size, args.get(2).map(PathBuf::from)) else {
+            eprintln!("usage: rusttm-pack --logo <size 16..2048> <file.png>");
+            std::process::exit(2);
+        };
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&path, png(size, &icon::logo_rgba(size))) {
+            eprintln!("rusttm-pack: {e}");
+            std::process::exit(1);
+        }
+        println!("{}", path.display());
+        return;
+    }
     let Some(dir) = std::env::args_os().nth(1).map(PathBuf::from) else {
         eprintln!("usage: rusttm-pack <layout dir>");
         std::process::exit(2);
