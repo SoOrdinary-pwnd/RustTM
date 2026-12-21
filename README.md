@@ -1,144 +1,120 @@
 # RustTM
 
-A fast Windows task manager written entirely in Rust (egui), inspired by HyperTask.
-No telemetry. The only network use is the Dynamic Island's lyrics (lrclib.net) and weather (open-meteo.com; IP location via ipapi.co / ipwho.is only when no city is set). The installer works offline.
+A fast, lightweight task manager for Windows 10 and 11, written entirely in Rust.
+It can replace Windows Task Manager, and comes with a Dynamic Island, Gaming Mode and a one-click installer.
 
-## Build
+**[⬇ Download the latest RustTM-Setup.exe](https://github.com/SoOrdinary-pwnd/RustTM/releases/latest)**
 
-Double-click **`build.bat`**. It builds everything and opens the `dist` folder:
-
-- **`dist\RustTM-Setup.exe`** — the one-file installer to keep or send to friends.
-- `target\release\rusttm.exe` — the app on its own (runs from anywhere, no install needed).
-
-Requirements: Rust 1.95+ and Visual Studio with the "Desktop development with C++" workload and the Windows 11 SDK
-(the SDK's `makeappx.exe` / `signtool.exe` build the Windows 11 right-click menu package; without them build.bat
-still makes the installer, just without that package). Developers can still use `cargo run --release`.
-
-## Install (you and your friends)
-
-Run **RustTM-Setup.exe** and press **Install**. No administrator rights are needed: RustTM is installed for the
-current user to `%LOCALAPPDATA%\Programs\RustTM`. **Options…** lets you choose:
-
-| Option | Default |
-|---|---|
-| Start RustTM when Windows starts — minimized to the taskbar, never steals the focus (`rusttm.exe --minimized`) | on |
-| Dynamic Island & background helper (tray icon) | on |
-| Desktop shortcut | on |
-| Start menu shortcut (so you can search and pin RustTM) | always |
-| RustTM in the desktop right-click menu (classic entry, under “Show more options”) | on |
-| RustTM in the **Windows 11** right-click menu (first level, with its logo) — asks for admin once, see below | on |
-| Explorer “What's locking this?” on files and folders | on |
-| Replace Task Manager (Ctrl+Shift+Esc, taskbar → Task Manager) — needs admin | off |
-
-Running Setup again updates RustTM in place (it closes RustTM and the Dynamic Island first and keeps your
-choices). Uninstall from **Settings → Apps → Installed apps → RustTM** (or `rusttm.exe --uninstall`): it removes
-the app, shortcuts, menu entries, start-with-Windows, the Task Manager replacement and the certificate, and
-optionally your settings.
-
-**“Windows protected your PC”**: Setup isn't signed with a paid code-signing certificate, so Microsoft SmartScreen
-warns the first time someone runs it after downloading it. Click **More info → Run anyway**. (Only a commercial
-certificate with download reputation makes that go away.) Some antivirus tools are also wary of new unsigned
-programs; that's expected for a home-made app.
-
-### The Windows 11 right-click menu
-
-Windows 11's first-level menu only shows extensions of *packaged* apps. RustTM ships a tiny “sparse” package,
-`RustTM.ContextMenu` (just a manifest and logos), whose code stays in RustTM's folder: `rusttm_shellext.dll`
-(an `IExplorerCommand` COM server, loaded by Windows in a separate dllhost.exe, never inside Explorer) starts
-`rusttm.exe`. Desktop / folder background → **RustTM** › Open RustTM, Performance, Mini monitor, Dynamic Island;
-a file or folder → **What's locking this? (RustTM)**.
-
-Windows only loads signed packages from a publisher it trusts. build.bat creates a code-signing certificate
-`CN=RustTM` once (kept in `target\signing\RustTM.pfx` — that's the private key: keep it, never share or commit it)
-and signs the package with it. Setup adds the public certificate to the PC's **Trusted People** store (that's the
-one admin prompt), then registers the package for the user. Uninstalling removes both. You can also
-register / unregister it in RustTM → Tools → Windows integration.
+No telemetry, no account, no ads.
 
 ## Features
 
-**Processes** — By type (Apps / Background / Windows, grouped by name), List and Tree views.
-Columns: Name, PID, Status, CPU, Memory, Disk, GPU, GPU memory, with heat shading (pale yellow → red) and totals in the header.
-Search by name, window title or PID. Click headers to sort.
-Actions (toolbar, right-click, Delete key): End task, End group, End process tree (with confirmation), Suspend / Resume,
-Efficiency mode (EcoQoS), Set priority, Open file location, Copy path, Search online, Properties, Start Gaming Mode.
-Critical system processes and RustTM itself are protected.
+**Processes**
+- Apps / Background / Windows groups, list and tree views; each app expands into its processes
+- CPU, memory, disk, GPU and GPU memory per process, with heat shading and live totals
+- End task, end process tree, suspend / resume, efficiency mode, priority, affinity, open file location
+- Real program icons and names, stable sorting, search by name, window title or PID
 
-**Performance** — CPU (total + every logical core), Memory, each disk, each network adapter, GPU (load, VRAM,
-and on NVIDIA: temperature, power, clock, fan). 60-second charts with hardware details beside them.
+**Performance**
+- CPU (every core), memory, disks, network adapters and GPU (temperature, power, clocks and fan on NVIDIA)
+- Smooth live charts and a 7-day usage history with the apps that used the most
 
-**Services** — Name, PID, Description, Status, Startup type, Group. Start / Stop / Restart / Open Services / Search online.
+**Services and startup apps**
+- Start, stop and restart services; change startup types
+- Enable / disable startup apps exactly like Task Manager (reversible)
 
-**Startup apps** — Registry Run keys + Startup folders. Enable / disable exactly like Task Manager does (reversible).
+**Gaming Mode**
+- Raises the game's priority, puts background apps into efficiency mode (or suspends them), switches to a high-performance power plan
+- Optional in-game overlay with CPU / GPU / RAM / VRAM / temperature
+- Everything is restored when the game closes
 
-**Gaming Mode** — Pick a running game (or let it auto-start when a game from your list is focused):
-- game → High priority
-- background apps from your list → efficiency mode, optional list to suspend completely
-- High performance power plan
-- always-on-top overlay with CPU / RAM / GPU / VRAM / GPU temperature
-Everything is restored when you stop it, when the game closes, or when RustTM exits.
+**Dynamic Island**
+- Now playing (Spotify and other media apps) with album art and synced lyrics, weather, clock and live CPU / GPU
+- Your own app shortcuts (the **+** tile adds any app), and a power menu
+- Follows RustTM's theme; drag it to any edge (vertical when docked to a side)
+- Stays on top of borderless and fullscreen games; while you play, clicks pass straight through to the game
+- A separate mini monitor ("Resources") can sit in any corner
 
-**Other** — Window never freezes (data is collected on a background thread), status bar shows collection time and warns
-if data is more than 3 s old, single instance, System / Light / Dark / Black themes with the Windows accent color,
-adjustable update speed, start with Windows, restart as administrator.
+**Tools**
+- "What's locking this file?" with close / end / retry as administrator
+- Temp folder sizes and safe cleanup
 
-Settings: `%APPDATA%\RustTM\settings.toml`
+**Look and feel**
+- 15 themes (gradients, glass, Windows 11 Mica, Pure Black), accent colour, roundness, transparency, UI scale
+- Smooth colour transitions; "Reduce motion" option
 
-## v0.2 additions
+## Install
 
-- Apps detected like Task Manager (no hidden/overlay windows); each app is one row with an arrow that expands its process tree
-- Real program icons and names, smooth gliding charts, stable sorting (no row jumping), F6 pause, Ctrl+F search, quick filters, affinity
-- RGB rainbow flow for heavy processes and for CPU / Memory / GPU / Disk at 95%+
-- 7-day usage history with top apps (Performance → Usage history), stored in `%APPDATA%\RustTM\history`
-- Services: sortable, filters, startup type, details · Startup apps: publishers, icons, logon tasks
-- Overload alert when CPU ≥ 90% / memory ≥ 95% for 10 s
-- Gaming Mode: auto-detect (popular games / fullscreen), Ctrl+Shift+G hotkey, configurable click-through overlay, Ultimate/High performance plan, crash-safe restore
-- 15 modern themes (gradients, glass, Windows 11 Mica, Pure Black), accent, roundness, transparency, UI scale, compact layout
-- Settings → Task Manager replacement: opens RustTM from Ctrl+Shift+Esc, taskbar and Ctrl+Alt+Del (installs a copy to Program Files; fully reversible)
+1. Download **RustTM-Setup.exe** from [Releases](https://github.com/SoOrdinary-pwnd/RustTM/releases/latest).
+2. Run it and press **Install**.
 
-## v0.3 additions
+The installer lets you choose:
 
-- **Background companion** (`rusttm.exe --background`, tray icon): Dynamic Island (top-centre: Spotify song, album art, synced lyrics, weather, time, CPU/GPU, Open RustTM / Open Claude) and a draggable mini monitor. Drawn on the CPU into layered windows: zero GPU, small RAM. Closing the main window frees its memory.
-- **Tools page**: file/folder unlocker (what's locking this + close/end/retry as admin), temp folder sizes + safe cleanup, Windows integration (desktop right-click entry, classic menu switch, Explorer "What's locking this?", Start menu shortcut + jump list).
-- Lighter main window (OpenGL renderer, no emoji font, lazy history), no idle repainting, Windows 11 fonts / icons / sliders, tooltips on every option.
-- Exe has the RustTM logo + version info (build.rs).
+| Option | Default |
+|---|---|
+| Open RustTM when Windows starts (minimized, never steals focus) | on |
+| Show the Dynamic Island when Windows starts | on |
+| Always open with administrator permission | on |
+| Desktop shortcut | on |
+| RustTM in the desktop right-click menu | on |
+| Explorer "What's locking this?" | on |
+| Replace Task Manager (Ctrl+Shift+Esc and the taskbar) | off |
 
-## v0.4 additions
+RustTM installs for your user account (`%LOCALAPPDATA%\Programs\RustTM`). Running the installer again updates it and keeps your settings.
 
-- One-file installer (`RustTM-Setup.exe`), start minimized with Windows, uninstall from Settings → Apps
-- RustTM in the Windows 11 right-click menu (sparse package + `IExplorerCommand`), desktop shortcut
-- The taskbar button / Alt+Tab always use RustTM's icon (from the exe's icon resource, at the exact sizes Windows wants)
+**"Windows protected your PC"?** The installer isn't signed with a paid code-signing certificate, so SmartScreen warns the first time it is run. Click **More info → Run anyway**.
 
-## Code layout
+**Administrator permission:** Windows asks once during setup, for the options that need it ("Always open with administrator permission" and "Replace Task Manager"). After that RustTM opens without a prompt.
+
+## Uninstall
+
+**Settings → Apps → Installed apps → RustTM → Uninstall** (or run the installer again and choose **Uninstall…**).
+It removes the app, shortcuts, menu entries, startup entries, the administrator task, the Task Manager replacement and, if you choose, your settings.
+
+## Privacy
+
+RustTM collects nothing about you. The only internet requests come from the Dynamic Island:
+- lyrics from [lrclib.net](https://lrclib.net)
+- weather from [open-meteo.com](https://open-meteo.com)
+- your approximate city from ipapi.co / ipwho.is, only if you haven't typed a city
+
+Settings and usage history stay on your PC in `%APPDATA%\RustTM`.
+
+## Notes
+
+- **Games:** the island and mini monitor can't appear over games running in *exclusive* fullscreen (nothing outside the game can). Use borderless / windowed fullscreen, which most modern games use by default.
+- **Always open as administrator** works through a Windows Task Scheduler task ("RustTM (Administrator)") that runs the copy in `C:\Program Files\RustTM`, which only administrators can change. The Dynamic Island always runs as a normal user.
+
+## Build from source
+
+Requirements: Windows 10/11, [Rust](https://rustup.rs) 1.95 or newer, and Visual Studio (or Build Tools) with **Desktop development with C++**.
+
+Double-click **`build.bat`**. It produces:
+- `dist\RustTM-Setup.exe`, the installer
+- `target\release\rusttm.exe`, the app on its own (runs without installing)
+
+Optional: with the **Windows 11 SDK** installed, build.bat also builds the Windows 11 first-level right-click menu entry. It signs it with a certificate it creates on your PC (`target\signing\`, never committed).
+
+## Project layout
 
 ```
 src/
-  main.rs           entry point, single instance, window
-  setup.rs          --setup / --setup-admin / --uninstall (used by the installer), --minimized
-  collector.rs      background sampling thread → immutable snapshots
-  model.rs          snapshot data types
-  gaming.rs         Gaming Mode logic (apply + restore)
-  settings.rs       settings.toml
-  sys/              Windows-specific code
-    proc_ops.rs     end / suspend / priority / efficiency mode
-    services.rs     service list + control
-    startup.rs      startup entries
-    nvidia.rs       NVML sensors (optional)
-    power.rs        power plan switching
-    instance.rs     single instance
-    winutil.rs      windows, elevation, shell helpers
-  ui/               egui pages (processes, performance, services, startup, gaming, settings)
-installer/          RustTM-Setup.exe (egui, embeds rusttm.exe + the menu package)
-shellext/           rusttm_shellext.dll — Windows 11 right-click menu (IExplorerCommand)
-packaging/          AppxManifest.xml, rusttm-pack (package layout), build-package.ps1 (makeappx + signtool)
-build_icon.rs       the RustTM logo / icon, shared by all build scripts
+  main.rs         entry point
+  collector.rs    background sampling thread
+  gaming.rs       Gaming Mode
+  settings.rs     settings.toml
+  setup.rs        install / uninstall steps used by the installer
+  companion/      Dynamic Island, mini monitor and tray icon (CPU-drawn, no GPU use)
+  sys/            Windows-specific code (processes, services, startup, elevation, ...)
+  ui/             the app's pages
+installer/        RustTM-Setup.exe
+shellext/         Windows 11 right-click menu (IExplorerCommand)
+packaging/        menu package manifest and signing script
+scripts/          clean-uninstall (removes every trace of RustTM)
 ```
 
-## Dependencies
-
-eframe/egui (GUI), sysinfo (process/CPU/memory/disk/network/GPU data), windows (official Microsoft Win32 bindings),
-nvml-wrapper (NVIDIA sensors), winreg (registry), serde + toml (settings). Exact versions are pinned in `Cargo.lock`.
-Check them anytime with `cargo install cargo-audit && cargo audit`.
+Built with [egui](https://github.com/emilk/egui), [sysinfo](https://github.com/GuillaumeGomez/sysinfo) and Microsoft's [windows](https://github.com/microsoft/windows-rs) crate. Check dependencies anytime with `cargo audit`.
 
 ## License
 
-MIT
+[MIT](LICENSE)
