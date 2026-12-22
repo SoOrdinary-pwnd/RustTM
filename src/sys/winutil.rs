@@ -328,9 +328,19 @@ pub fn open_url(url: &str) {
 }
 
 pub fn open_target(target: &str) {
+    use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
     let t = HSTRING::from(target);
+    let mut i = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // Finished when it returns: the calling thread may end right after.
+        fMask: SEE_MASK_NOASYNC,
+        lpVerb: w!("open"),
+        lpFile: PCWSTR(t.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
     unsafe {
-        ShellExecuteW(None, w!("open"), &t, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        let _ = ShellExecuteExW(&mut i);
     }
 }
 
@@ -441,4 +451,32 @@ pub fn is_windows_11() -> bool {
         .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
         .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
         .is_ok_and(|b| b.parse::<u32>().is_ok_and(|b| b >= 22000))
+}
+
+/// Give physical memory that isn't needed right now back to Windows. Call it only when
+/// something big has just been let go of and the program goes quiet.
+pub fn trim_memory() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx};
+    let info = [1u32, 0]; // HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: 1, Flags: 0 }
+    unsafe {
+        let _ = HeapSetInformation(None, HeapOptimizeResources, Some(info.as_ptr().cast()), 8);
+        let me = windows::Win32::System::Threading::GetCurrentProcess();
+        let _ = SetProcessWorkingSetSizeEx(me, usize::MAX, usize::MAX, SETPROCESSWORKINGSETSIZEEX_FLAGS(0));
+    }
+}
+
+/// A file as memory, without a copy of its own: all programs that use it share one (fonts).
+/// Stays for the life of the process. Only for files nobody changes, like Windows' own.
+pub fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY};
+    let f = std::fs::File::open(path).ok()?;
+    let len = usize::try_from(f.metadata().ok()?.len()).ok().filter(|n| *n > 0)?;
+    unsafe {
+        let m = CreateFileMappingW(HANDLE(f.as_raw_handle()), None, PAGE_READONLY, 0, 0, PCWSTR::null()).ok()?;
+        let v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+        let _ = CloseHandle(m);
+        (!v.Value.is_null()).then(|| std::slice::from_raw_parts(v.Value as *const u8, len))
+    }
 }

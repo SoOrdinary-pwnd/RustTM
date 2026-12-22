@@ -13,7 +13,9 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, HGDIOBJ,
     ReleaseDC,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IBindCtx};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
+};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOS_FILEMUSTEXIST, FileOpenDialog, IEnumShellItems, IFileOpenDialog, IShellItem, IShellItemImageFactory,
@@ -187,12 +189,19 @@ pub fn program_name(path: &str) -> String {
 
 /// Open a dock item. `claude_override` is the user's custom target for the Claude button.
 pub fn launch(target: &str, claude_override: &str) {
-    match target {
-        RUSTTM_TARGET => super::launch::open_rusttm(),
-        CLAUDE_TARGET => super::launch::open_claude(claude_override),
-        t => {
-            super::launch::allow_foreground();
-            crate::sys::winutil::open_target(t.trim().trim_matches('"'));
+    super::launch::allow_foreground();
+    let (target, claude) = (target.to_string(), claude_override.to_string());
+    // On a thread of its own: Windows can take a second to start something, and the dock would
+    // stand still and miss the new window meanwhile.
+    let _ = std::thread::Builder::new().name("companion-launch".into()).spawn(move || {
+        let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        match target.as_str() {
+            RUSTTM_TARGET => super::launch::open_rusttm(),
+            CLAUDE_TARGET => super::launch::open_claude(&claude),
+            t => crate::sys::winutil::open_target(t.trim().trim_matches('"')),
         }
-    }
+        if com.is_ok() {
+            unsafe { CoUninitialize() };
+        }
+    });
 }

@@ -191,6 +191,7 @@ pub struct RustTm {
     fast_frames: u32,
     /// Last mouse / keyboard input (animations pause after a while without any).
     last_input: Instant,
+    was_away: bool,
     /// Sidebar logo (created on first use).
     pub logo: Option<egui::TextureHandle>,
     /// Exe icons are pruned every so often (textures of exited processes are freed).
@@ -258,6 +259,7 @@ impl RustTm {
             last_frame: None,
             fast_frames: 0,
             last_input: Instant::now(),
+            was_away: false,
             logo: None,
             icons_gc: Instant::now(),
         }
@@ -477,7 +479,7 @@ fn install_fonts(ctx: &egui::Context) {
     use egui::epaint::text::{Blob, VariationCoords};
     use egui::{FontData, FontDefinitions, FontFamily, FontTweak};
     let dir = std::path::PathBuf::from(std::env::var("windir").unwrap_or_else(|_| r"C:\Windows".into())).join("Fonts");
-    let read = |file: &str| -> Option<Blob> { std::fs::read(dir.join(file)).ok().map(|b| Arc::new(b) as Blob) };
+    let read = |file: &str| -> Option<Blob> { crate::sys::winutil::map_file(&dir.join(file)).map(|b| Arc::new(b) as Blob) };
     let mut fonts = FontDefinitions::empty();
     let mut put = |key: &str, data: FontData| {
         fonts.font_data.insert(key.to_owned(), Arc::new(data));
@@ -556,6 +558,12 @@ impl eframe::App for RustTm {
     /// Runs before every frame and also while the window is minimized / hidden (then once per
     /// new data sample): data, Gaming Mode, settings and the hotkey keep working without drawing.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Minimised: nothing of the window is needed until it comes back.
+        let away = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        if away && !std::mem::replace(&mut self.was_away, away) {
+            crate::sys::winutil::trim_memory();
+        }
+        self.was_away = away;
         self.poll();
         self.sync_settings(ctx);
         gaming_page::logic(self, ctx);

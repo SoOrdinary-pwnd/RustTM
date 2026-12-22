@@ -230,10 +230,12 @@ pub fn draw_tabs(cx: &mut Cx, r: Rect, st: &mut PagesUi, now: f64, dt: f32) -> b
             Page::Controls => G::Sliders,
         };
         let lit = t.on.max(t.hover);
-        let c = pos2(snap(cell.center().x, cx.ppp), snap(cell.min.y + 16.0, cx.ppp));
-        glyphs::draw(cx.p, c, t.icon(17.0), mix(dim(), fg(), lit), g);
-        // Narrow (docked to a side): only the open tab has room for its name.
-        if w < 58.0 && t.on < 0.5 {
+        // Only Home has its name below it.
+        let named = pg == Page::Home && w >= 44.0;
+        let (y, size) = if named { (cell.min.y + 16.0, 17.0) } else { (cell.center().y, 20.0) };
+        let c = pos2(snap(cell.center().x, cx.ppp), snap(y, cx.ppp));
+        glyphs::draw(cx.p, c, t.icon(size), mix(dim(), fg(), lit), g);
+        if !named {
             continue;
         }
         centred(cx.p, pos2(c.x, cell.max.y - 11.0), line(cx.p, pg.label(), semibold(11.0), if t.on > 0.5 { fg() } else { dim() }));

@@ -19,6 +19,16 @@ fn font_dir() -> PathBuf {
     PathBuf::from(win).join("Fonts")
 }
 
+/// The file itself as memory (shared with every other program that uses the font).
+#[cfg(windows)]
+fn bytes(p: &std::path::Path) -> Option<&'static [u8]> {
+    crate::sys::winutil::map_file(p)
+}
+#[cfg(not(windows))]
+fn bytes(p: &std::path::Path) -> Option<&'static [u8]> {
+    std::fs::read(p).ok().map(|b| &*b.leak())
+}
+
 /// Font file bytes, cached for the life of the process.
 fn load(name: &str) -> Option<Arc<FontData>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<FontData>>>>> = OnceLock::new();
@@ -26,8 +36,7 @@ fn load(name: &str) -> Option<Arc<FontData>> {
     let mut g = cache.lock().ok()?;
     g.entry(name.to_string())
         .or_insert_with(|| {
-            let bytes = std::fs::read(font_dir().join(name)).ok()?;
-            Some(Arc::new(FontData::from_owned(bytes)))
+            Some(Arc::new(FontData::from_static(bytes(&font_dir().join(name))?)))
         })
         .clone()
 }

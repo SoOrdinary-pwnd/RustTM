@@ -10,9 +10,9 @@ use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostMessageW, SC_CLOSE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
-    SwitchToThisWindow, WINDOWPLACEMENT, WM_SYSCOMMAND, WPF_RESTORETOMAXIMIZED, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SwitchToThisWindow, WINDOWPLACEMENT, WM_SYSCOMMAND, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_THICKFRAME, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -61,7 +61,7 @@ fn app_id(w: HWND) -> Option<String> {
 }
 
 /// Would Alt+Tab / the taskbar show it?
-fn is_app_window(w: HWND) -> bool {
+pub fn is_app_window(w: HWND) -> bool {
     unsafe {
         if !IsWindowVisible(w).as_bool() {
             return false;
@@ -77,9 +77,42 @@ fn is_app_window(w: HWND) -> bool {
     }
 }
 
-/// Program of each window seen so far: asking again on every change would open every process.
+/// A splash screen: no frame, no title bar. The real window is still to come.
+pub fn is_splash(w: HWND) -> bool {
+    let s = unsafe { GetWindowLongPtrW(w, GWL_STYLE) } as u32;
+    s & WS_CAPTION.0 != WS_CAPTION.0 && s & WS_THICKFRAME.0 == 0
+}
+
+/// What is known of the windows seen so far.
 #[derive(Default)]
-pub struct Known(HashMap<isize, (u32, String)>);
+pub struct Known {
+    /// Program of each: asking again on every change would open every process.
+    programs: HashMap<isize, (u32, String)>,
+    order: Order,
+}
+
+/// In which order apps and windows turned up, so icons keep their place. (Window handles don't
+/// tell: Windows uses old ones again.)
+#[derive(Default)]
+struct Order {
+    apps: HashMap<String, u64>,
+    wins: HashMap<isize, u64>,
+    next: u64,
+}
+
+impl Order {
+    fn sort(&mut self, v: &mut [Win]) {
+        self.apps.retain(|k, _| v.iter().any(|w| w.key == *k));
+        self.wins.retain(|h, _| v.iter().any(|w| w.hwnd == *h));
+        v.sort_by_key(|w| w.hwnd);
+        for w in v.iter() {
+            self.next += 1;
+            self.apps.entry(w.key.clone()).or_insert(self.next);
+            self.wins.entry(w.hwnd).or_insert(self.next);
+        }
+        v.sort_by_key(|w| (self.apps.get(&w.key).copied(), self.wins.get(&w.hwnd).copied()));
+    }
+}
 
 impl Known {
     /// Every app window, oldest first (so icons keep their place).
@@ -93,41 +126,48 @@ impl Known {
         unsafe {
             let _ = EnumWindows(Some(cb), LPARAM(&mut all as *mut _ as isize));
         }
-        let mut out = Vec::new();
+        let mut out: Vec<Win> = Vec::new();
         for w in all {
-            if !is_app_window(w) {
-                continue;
+            if is_app_window(w)
+                && let Some(w) = self.look(w)
+                && !w.title.is_empty()
+                && !w.target.is_empty()
+            {
+                out.push(w);
             }
-            let mut b = [0u16; 256];
-            let n = unsafe { GetWindowTextW(w, &mut b) }.max(0) as usize;
-            if n == 0 {
-                continue;
-            }
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
-            let id = w.0 as isize;
-            let target = match self.0.get(&id) {
-                Some((p, t)) if *p == pid => t.clone(),
-                _ => {
-                    let exe = exe_of(pid).unwrap_or_default();
-                    // Store apps all live in one frame process: their app id tells them apart.
-                    let t = if exe.to_lowercase().ends_with("\\applicationframehost.exe") {
-                        app_id(w).map(|i| format!(r"shell:AppsFolder\{i}")).unwrap_or_default()
-                    } else {
-                        exe
-                    };
-                    self.0.insert(id, (pid, t.clone()));
-                    t
-                }
-            };
-            if target.is_empty() || class_of(w) == "Progman" {
-                continue;
-            }
-            out.push(Win { hwnd: id, title: String::from_utf16_lossy(&b[..n.min(b.len())]), key: target.to_lowercase(), target });
         }
-        self.0.retain(|id, _| out.iter().any(|w| w.hwnd == *id));
-        out.sort_by_key(|w| w.hwnd);
+        self.programs.retain(|id, _| out.iter().any(|w| w.hwnd == *id));
+        self.order.sort(&mut out);
         out
+    }
+
+    /// One window. A program that is still starting may not have given it a title yet.
+    pub fn look(&mut self, w: HWND) -> Option<Win> {
+        let mut b = [0u16; 256];
+        let n = unsafe { GetWindowTextW(w, &mut b) }.max(0) as usize;
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+        let id = w.0 as isize;
+        let target = match self.programs.get(&id) {
+            Some((p, t)) if *p == pid => t.clone(),
+            _ => {
+                let exe = exe_of(pid).unwrap_or_default();
+                // Store apps all live in one frame process: their app id tells them apart.
+                let t = if exe.to_lowercase().ends_with("\\applicationframehost.exe") {
+                    app_id(w).map(|i| format!(r"shell:AppsFolder\{i}")).unwrap_or_default()
+                } else {
+                    exe
+                };
+                if !t.is_empty() {
+                    self.programs.insert(id, (pid, t.clone()));
+                }
+                t
+            }
+        };
+        if class_of(w) == "Progman" {
+            return None;
+        }
+        Some(Win { hwnd: id, title: String::from_utf16_lossy(&b[..n.min(b.len())]), key: target.to_lowercase(), target })
     }
 }
 
@@ -208,11 +248,17 @@ pub fn bounds(w: isize) -> Option<RECT> {
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
+/// Also the copy from before an update, when its window was left open.
+fn is_rusttm(key: &str) -> bool {
+    let name = key.rsplit('\\').next().unwrap_or("");
+    name == "rusttm.exe" || (name.starts_with("rusttm.old-") && name.ends_with(".exe"))
+}
+
 /// Does the pin `target` stand for the program `key` (lower case)?
 /// `resolved`: what a pinned shortcut points to, with its arguments.
 pub fn matches(target: &str, resolved: Option<&(PathBuf, String)>, key: &str) -> bool {
     let t = target.to_lowercase();
-    if t == key || (t == super::config::RUSTTM_TARGET && key.ends_with("\\rusttm.exe")) {
+    if t == key || (t == super::config::RUSTTM_TARGET && is_rusttm(key)) {
         return true;
     }
     let Some((exe, args)) = resolved else { return false };
@@ -272,9 +318,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn icons_keep_their_place() {
+        let w = |hwnd: isize, key: &str| Win { hwnd, title: "t".into(), key: key.into(), target: key.into() };
+        let mut o = Order::default();
+        let ids = |v: &[Win]| v.iter().map(|w| w.hwnd).collect::<Vec<_>>();
+        let mut v = vec![w(50, "a"), w(70, "b")];
+        o.sort(&mut v);
+        // A new window of b, and a new app, with lower numbers.
+        let mut v = vec![w(10, "b"), w(20, "c"), w(50, "a"), w(70, "b")];
+        o.sort(&mut v);
+        assert_eq!(ids(&v), [50, 70, 10, 20]);
+        // b's first window closes: b stays before c.
+        let mut v = vec![w(10, "b"), w(20, "c"), w(50, "a")];
+        o.sort(&mut v);
+        assert_eq!(ids(&v), [50, 10, 20]);
+        // Closed and opened again: at the end.
+        let mut v = vec![w(10, "b"), w(20, "c")];
+        o.sort(&mut v);
+        let mut v = vec![w(5, "a"), w(10, "b"), w(20, "c")];
+        o.sort(&mut v);
+        assert_eq!(ids(&v), [10, 20, 5]);
+    }
+
+    #[test]
     fn pins_match_their_windows() {
         let r = |p: &str, a: &str| Some((PathBuf::from(p), a.to_string()));
         assert!(matches("rusttm:", None, r"c:\p\rusttm.exe") && !matches("rusttm:", None, r"c:\p\notrusttm.exe"));
+        assert!(matches("rusttm:", None, r"c:\p\rusttm.old-123.exe") && !matches("rusttm:", None, r"c:\p\rusttm-setup.exe"));
         assert!(matches(r"C:\Apps\Steam.exe", None, r"c:\apps\steam.exe"));
         assert!(matches(r"C:\pins\Chrome.lnk", r(r"C:\G\chrome.exe", "").as_ref(), r"c:\g\chrome.exe"));
         let d = r(r"C:\L\Discord\Update.exe", "--processStart Discord.exe");

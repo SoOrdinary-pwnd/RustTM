@@ -336,6 +336,10 @@ struct App {
     pending: Vec<Op>,
     /// The app that had the keyboard before the search box.
     prev_focus: HWND,
+    /// The dock's search button was last clicked.
+    search_at: Instant,
+    /// Seconds since the start, until the first clean-up.
+    settled: u8,
     /// Shortcut registered for search (`Config::search_key`).
     hotkey: String,
 }
@@ -1051,20 +1055,27 @@ impl App {
             self.pending.push(Op::Hub(Next::Unfocus));
         }
         if page.is_none() {
-            // Closed: keep only the dock's icons.
-            let dock = self.dock.as_deref();
-            let keep = |t: &String| self.cfg.shortcuts.iter().any(|s| s.target == *t) || dock.is_some_and(|d| d.uses(t));
-            if let Ok(mut c) = self.icons.lock() {
-                c.retain(|t, _| keep(t));
-                c.shrink_to_fit();
-            }
-            if let Some(iw) = self.island.as_mut() {
-                iw.dock_tex.retain(|t, _| keep(t));
-                iw.clip_tex.clear();
-            }
-            trim_heap();
+            self.drop_icons();
         }
         self.redraw_island();
+    }
+
+    /// Forget icons and thumbnails that only a tab, a list or the Start menu needed.
+    fn drop_icons(&mut self) {
+        if self.hub.active().is_some() || self.dock.as_ref().is_some_and(|d| d.list_window().is_some()) {
+            return; // still in use
+        }
+        let dock = self.dock.as_deref();
+        let own = |t: &String| self.cfg.shortcuts.iter().any(|s| s.target == *t);
+        if let Ok(mut c) = self.icons.lock() {
+            c.retain(|t, _| own(t) || dock.is_some_and(|d| d.uses(t)));
+            c.shrink_to_fit();
+        }
+        if let Some(iw) = self.island.as_mut() {
+            iw.dock_tex.retain(|t, _| own(t));
+            iw.clip_tex.clear();
+        }
+        trim_heap();
     }
 
     /// (Re)register the search shortcut from the settings.
@@ -1391,8 +1402,12 @@ impl App {
             let next = || pacer.next_vblank(Instant::now()) + Duration::from_micros(300);
             let (asks, gone) = d.tick(at, next, &self.cfg, h24, local_clock(), &self.icons, &self.icon_tx);
             ops.extend(asks.into_iter().map(Op::Dock));
+            let prune = std::mem::take(&mut d.prune);
             if gone {
                 self.dock = None;
+            }
+            if prune {
+                self.drop_icons();
             }
         }
         if self.quitting && self.island.is_none() && self.mini.is_none() && self.dock.is_none() {
@@ -1429,6 +1444,13 @@ impl App {
     }
 
     fn on_stats(&mut self) {
+        // Starting up reads a lot that is never needed again.
+        if self.settled < 25 {
+            self.settled += 1;
+            if self.settled == 25 {
+                crate::sys::winutil::trim_memory();
+            }
+        }
         self.check_reminders();
         self.check_theme_file();
         let stats = self.shared.stats.lock().map(|g| g.clone()).unwrap_or_default();
@@ -1752,7 +1774,7 @@ impl App {
         if self.mini.as_ref().is_some_and(|m| m.hwnd == hwnd) {
             self.mini_msg(msg, x, y);
         } else if let Some(d) = self.dock.as_mut().filter(|d| d.owns(hwnd)) {
-            return d.mouse(hwnd, msg, x, y, &self.icons).map(Op::Dock).into_iter().collect();
+            return d.mouse(hwnd, msg, x, y).map(Op::Dock).into_iter().collect();
         }
         Vec::new()
     }
@@ -2062,6 +2084,15 @@ fn take_focus(hwnd: HWND) -> bool {
     }
 }
 
+/// The next window to open is one the user asked for from the dock.
+fn expect_window() {
+    with_app(|a| {
+        if let Some(d) = a.dock.as_mut() {
+            d.expect_window();
+        }
+    });
+}
+
 fn win_key(key: u8) {
     if let Some(host) = with_app(|a| a.host) {
         dock::win_key(host, Some(u16::from(key)));
@@ -2083,10 +2114,19 @@ fn run_dock(ask: Ask) {
         }
     };
     match ask {
-        Ask::Search => match with_app(|a| if a.hub.typing { Vec::new() } else { a.toggle_search() }) {
-            Some(ops) if !ops.is_empty() => run_ops(ops),
-            _ => win_key(b'S'),
-        },
+        Ask::Search => {
+            let ops = with_app(|a| {
+                let here = a.island.as_ref().is_some_and(|iw| iw.s.shown && !iw.s.click_through());
+                // The second half of a double click: it is opening already.
+                let twice = std::mem::replace(&mut a.search_at, Instant::now()).elapsed() < Duration::from_millis(700);
+                (here && !(twice && a.hub.typing)).then(|| a.toggle_search()).or(here.then(Vec::new))
+            });
+            match ops.flatten() {
+                Some(ops) => run_ops(ops),
+                // No island: Windows' own search.
+                None => win_key(b'S'),
+            }
+        }
         Ask::Controls => open_page(Page::Controls, b'A'),
         Ask::Calendar => open_page(Page::Calendar, b'N'),
         Ask::FocusList => {
@@ -2123,7 +2163,10 @@ fn start_item_menu(id: u64) {
         add(menu, ID_PIN_DOCK, "Pin to the dock", false);
     }
     match track(menu, host) {
-        ID_NEW => apps::launch(&app.target, ""),
+        ID_NEW => {
+            expect_window();
+            apps::launch(&app.target, "");
+        }
         ID_PIN => {
             with_app(|a| {
                 a.edit_dock(|c| {
@@ -2223,9 +2266,8 @@ fn dock_menu(hit: Option<Hit>) {
         match cmd {
             ID_NEW => {
                 with_app(|a| {
-                    let icons = a.icons.clone();
                     if let Some(d) = a.dock.as_mut() {
-                        d.launch(k, &i.target, &icons);
+                        d.launch(k, &i.target);
                     }
                 });
             }
@@ -2255,7 +2297,13 @@ fn dock_menu(hit: Option<Hit>) {
                     })
                 });
             }
-            ID_CLOSE => i.windows.iter().for_each(|w| super::wins::close(w.0)),
+            ID_CLOSE => {
+                with_app(|a| {
+                    if let Some(d) = a.dock.as_ref() {
+                        i.windows.iter().for_each(|w| d.close_window(w.0));
+                    }
+                });
+            }
             c if c >= ID_WINDOW => {
                 if let Some(w) = i.windows.get(c - ID_WINDOW) {
                     super::wins::activate(w.0);
@@ -2268,7 +2316,10 @@ fn dock_menu(hit: Option<Hit>) {
     match cmd {
         ID_WIN_START => dock::win_key(host, None),
         ID_NOTIFY => dock::win_key(host, Some(u16::from(b'N'))),
-        ID_OPEN => launch::open_rusttm(),
+        ID_OPEN => {
+            expect_window();
+            launch::open_rusttm();
+        }
         ID_DOCK_BAR => {
             with_app(|a| {
                 if let Some(d) = a.dock.as_mut() {
@@ -2279,7 +2330,10 @@ fn dock_menu(hit: Option<Hit>) {
         ID_AUTO_HIDE => {
             with_app(|a| a.edit_dock(|c| c.auto_hide = !c.auto_hide));
         }
-        ID_DOCK_SETTINGS => open_settings("dock"),
+        ID_DOCK_SETTINGS => {
+            expect_window();
+            open_settings("dock");
+        }
         ID_DOCK => run_ops(with_app(|a| a.command(Cmd::ToggleDock)).unwrap_or_default()),
         ID_HIDE_PART => {
             with_app(|a| {
@@ -2398,6 +2452,23 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             });
             return LRESULT(0);
         }
+        dock::WM_PRESS => {
+            with_app(|a| {
+                if let Some(d) = a.dock.as_mut() {
+                    d.pressed(wp.0 as isize);
+                }
+            });
+            return LRESULT(0);
+        }
+        dock::WM_APPEARED => {
+            with_app(|a| {
+                if let Some(d) = a.dock.as_mut() {
+                    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+                    d.appeared(wp.0 as isize, now.wrapping_sub(lp.0 as u32).min(60_000));
+                }
+            });
+            return LRESULT(0);
+        }
         dock::WM_APPBAR => {
             // 1 = another bar appeared or moved.
             if wp.0 == 1 {
@@ -2505,7 +2576,7 @@ unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_CHAR | WM_KEYDOWN if with_app(|a| a.list_window() == Some(hwnd)).unwrap_or(false) => {
             let closed = with_app(|a| {
                 let d = a.dock.as_mut()?;
-                if msg == WM_CHAR { d.char(wp.0 as u16) } else { d.key(wp.0 as u16, &a.icons) }
+                if msg == WM_CHAR { d.char(wp.0 as u16) } else { d.key(wp.0 as u16) }
                 let closed = d.list_window().is_none();
                 if let Some(ask) = d.take_ask() {
                     a.pending.push(Op::Dock(ask));
@@ -2727,6 +2798,8 @@ pub fn run() {
         hub,
         pending: Vec::new(),
         prev_focus: HWND::default(),
+        search_at: Instant::now() - Duration::from_secs(5),
+        settled: 0,
         hotkey: String::new(),
     };
     let timer = app.pacer.handle();

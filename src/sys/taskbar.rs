@@ -141,6 +141,8 @@ pub fn run_guard() -> Option<i32> {
     unsafe {
         // Can't be opened: it is gone already.
         if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            // It may wait for weeks: take up as little as possible.
+            super::winutil::trim_memory();
             WaitForSingleObject(h, INFINITE);
             let _ = CloseHandle(h);
         }

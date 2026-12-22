@@ -54,7 +54,7 @@
 - Every part can be removed or added: Start, search, background apps, quick controls, time, date, show desktop. Icon size, magnifying and auto-hide too. Right-click an app to pin, move or close it.
 - Its own Start menu: pinned and recent apps, all apps, search, your Windows name and picture, and the power buttons. (The Windows key still opens Windows' Start menu.)
 - The up arrow lists the apps running in the background, with the island's typo-tolerant search. Click one to open it, or end it.
-- Windows pour out of their icon and back into it (genie animation).
+- Windows pour out of their icon when they open, and back into it when you minimise or close them (genie animation).
 - The Windows taskbar always comes back when the dock is turned off, RustTM closes or even crashes: a tiny helper process watches over it.
 
 **Dynamic Island**

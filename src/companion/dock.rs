@@ -7,14 +7,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{PointerButton, TextureHandle, TextureOptions, vec2};
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_LWIN,
 };
@@ -24,7 +26,7 @@ use windows::core::{PCWSTR, w};
 
 use super::config::{self, Config, DockCfg, MAX_PINS, Shortcut};
 use super::dock_ui::{self, Battery, DockUi, Hit, Icon, Item, ListHit, ListUi, ListView, Row};
-use super::genie::{self, Card, Genie};
+use super::genie::{self, Genie};
 use super::glass::Glass;
 use super::hub::TaskRow;
 use super::start::{self, StartData};
@@ -94,13 +96,10 @@ struct StartWin {
     hover: Option<start_ui::Hit>,
 }
 
-/// Lets go of the launch card once any new window appears (which window an app from Start will
-/// open can't be told beforehand).
-const FROM_START: u64 = 1;
-
 pub struct Dock {
     start: Option<StartWin>,
     start_data: Arc<Mutex<StartData>>,
+    /// Something was opened whose window can't be told beforehand (from Start, settings …).
     started: Option<Instant>,
     ask: Option<Ask>,
     host: HWND,
@@ -122,10 +121,20 @@ pub struct Dock {
     tex: HashMap<String, (TextureHandle, TextureHandle)>,
     /// Apps on their way up: when they were started.
     launching: HashMap<u64, Instant>,
-    /// Where an app's window was last seen.
-    places: HashMap<String, RECT>,
+    /// Apps whose window still has to come (that can take much longer than the icon bounces).
+    expected: HashMap<u64, Instant>,
+    /// Tells of every window that shows up, while one is expected.
+    appears: Option<Appears>,
+    /// Those that were there before, or were dealt with.
+    seen: std::collections::HashSet<isize>,
     genie: Option<Genie>,
     warm: Option<Instant>,
+    /// Where the pointer was, and when to look again.
+    pointer: (i32, i32),
+    /// The window whose close button is pointed at, and when its picture was taken.
+    hover: Option<(isize, Instant)>,
+    look_at: Instant,
+    start_at: Instant,
     keeper: Option<taskbar::Keeper>,
     guard: Option<std::process::Child>,
     sensor: HWND,
@@ -138,11 +147,17 @@ pub struct Dock {
     /// Windows' taskbar is shown for a moment, until then.
     peek: Option<Instant>,
     pub leaving: bool,
+    presses: Option<Presses>,
+    /// Icons were shown that nothing needs any more.
+    pub prune: bool,
     battery: Option<Battery>,
     topmost_at: Instant,
 }
 
 pub const WM_APPBAR: u32 = WM_APP + 20;
+/// A mouse button went down in the window in `wParam`.
+pub const WM_PRESS: u32 = WM_APP + 21;
+pub const WM_APPEARED: u32 = WM_APP + 22;
 
 fn battery() -> Option<Battery> {
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -245,9 +260,15 @@ impl Dock {
             names: HashMap::new(),
             tex: HashMap::new(),
             launching: HashMap::new(),
-            places: HashMap::new(),
+            expected: HashMap::new(),
+            appears: None,
+            seen: Default::default(),
             genie,
             warm: None,
+            pointer: (0, 0),
+            hover: None,
+            look_at: Instant::now(),
+            start_at: Instant::now() - Duration::from_secs(5),
             keeper: None,
             guard: Some(guard),
             sensor,
@@ -258,6 +279,8 @@ impl Dock {
             fullscreen: false,
             peek: None,
             leaving: false,
+            presses: None,
+            prune: false,
             battery: battery(),
             topmost_at: Instant::now(),
         };
@@ -265,6 +288,7 @@ impl Dock {
             return None;
         }
         d.keeper = taskbar::Keeper::start();
+        d.presses = d.genie.as_ref().and_then(|_| Presses::start(host));
         d.reserve();
         d.refresh();
         d.s.show();
@@ -373,6 +397,17 @@ impl Dock {
                 g.send(genie::Cmd::Forget(w.hwnd));
             }
         }
+        // Up and running: its icon can stop bouncing.
+        if !self.launching.is_empty() || self.waiting() {
+            let news: Vec<Win> = self.wins.iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd)).cloned().collect();
+            for w in news {
+                self.launching.remove(&self.key_of(&w));
+                // Our own window runs as administrator, so Windows doesn't report it to us.
+                if w.key.ends_with("\\rusttm.exe") && self.waiting() && self.seen.insert(w.hwnd) {
+                    self.opened(&w, Instant::now());
+                }
+            }
+        }
         for p in self.cfg.pins.iter().flatten() {
             if p.target.to_lowercase().ends_with(".lnk") && !self.resolved.contains_key(&p.target) {
                 self.resolved.insert(p.target.clone(), crate::sys::fileinfo::resolve_shortcut(std::path::Path::new(&p.target)));
@@ -385,26 +420,12 @@ impl Dock {
                 self.names.insert(w.key.clone(), n);
             }
         }
-        // New windows of apps that were just started: that is where their card was heading.
-        let news: Vec<Win> = self.wins.iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd)).cloned().collect();
-        for w in news {
-            self.landed(&w);
-            if self.started.take_if(|t| t.elapsed() < Duration::from_secs(9)).is_some()
-                && let (Some(g), Some(r)) = (&self.genie, wins::bounds(w.hwnd))
-            {
-                g.send(genie::Cmd::Landed { key: FROM_START, at: rect_area(&r) });
-            }
-        }
-        self.remember_place();
         // Everything kept per app goes when the app does.
         let (wins, pins) = (&self.wins, self.cfg.pins.as_deref().unwrap_or(&[]));
         let used = |t: &str| wins.iter().any(|w| w.target == t) || pins.iter().any(|p| p.target == t);
         self.tex.retain(|t, _| used(t));
         self.names.retain(|k, _| wins.iter().any(|w| w.key == *k));
         self.resolved.retain(|t, _| pins.iter().any(|p| p.target == *t));
-        if self.places.len() > 64 {
-            self.places.clear();
-        }
         if let Some(l) = &mut self.list
             && let Some(app) = &l.app
         {
@@ -419,21 +440,137 @@ impl Dock {
         self.s.request(Instant::now());
     }
 
-    fn landed(&mut self, w: &Win) {
-        let key = self.key_of(w);
-        if self.launching.remove(&key).is_some()
-            && let (Some(g), Some(r)) = (&self.genie, wins::bounds(w.hwnd))
+    /// A window that wasn't there before.
+    fn opened(&mut self, w: &Win, since: Instant) {
+        let mut key = self.key_of(w);
+        // A Store app's window doesn't always say at once which app it is.
+        if w.key.is_empty()
+            && let [k] = self.expected.keys().copied().collect::<Vec<_>>()[..]
         {
-            g.send(genie::Cmd::Landed { key, at: rect_area(&r) });
+            key = k;
+        }
+        self.launching.remove(&key);
+        if self.expected.remove(&key).is_none() && self.started.take_if(|t| t.elapsed() < Duration::from_secs(9)).is_none() {
+            return;
+        }
+        let Some(r) = wins::bounds(w.hwnd) else { return };
+        // Games and full-screen windows are left alone.
+        let full = r.left <= self.screen.left && r.top <= self.screen.top && r.right >= self.screen.right && r.bottom >= self.screen.bottom;
+        if full || is_game(&w.key) || wins::minimized(w.hwnd) {
+            return;
+        }
+        let icon = self.home_of(key);
+        if let Some(g) = &self.genie {
+            g.send(genie::Cmd::Opened { hwnd: w.hwnd, icon, since });
         }
     }
 
-    fn remember_place(&mut self) {
-        if let Some(w) = self.wins.iter().find(|w| w.hwnd == self.front)
-            && !wins::minimized(w.hwnd)
-            && let Some(r) = wins::bounds(w.hwnd)
+    /// Is a window on its way that the user asked for?
+    fn waiting(&self) -> bool {
+        !self.expected.is_empty() || self.started.is_some()
+    }
+
+    /// From now on, hear about every window at the very moment it shows up.
+    fn await_window(&mut self) {
+        if self.genie.is_some() && self.appears.is_none() {
+            self.seen = self.wins.iter().map(|w| w.hwnd).collect();
+            self.appears = Appears::start(self.host);
+        }
+    }
+
+    /// A window has just become visible, `ago` milliseconds back.
+    pub fn appeared(&mut self, w: isize, ago: u32) {
+        let hwnd = HWND(w as *mut _);
+        if !self.waiting() || self.seen.contains(&w) || !wins::is_app_window(hwnd) {
+            return;
+        }
+        let Some(r) = wins::bounds(w) else { return };
+        // A splash screen comes and goes by itself: the animation is for the real window.
+        if wins::is_splash(hwnd) || r.right - r.left < 120 || r.bottom - r.top < 80 {
+            return;
+        }
+        self.seen.insert(w);
+        if let Some(win) = self.known.look(hwnd) {
+            let now = Instant::now();
+            self.opened(&win, now.checked_sub(Duration::from_millis(ago as u64)).unwrap_or(now));
+        }
+        self.soon(10);
+    }
+
+    /// Where an app's windows come from and go to: its icon, the Start button, or the middle of
+    /// the screen's edge.
+    fn home_of(&self, key: u64) -> genie::Area {
+        self.icon_area(Hit::App(key)).or_else(|| self.icon_area(Hit::Start)).unwrap_or_else(|| {
+            let s = 40.0 * self.s.scale;
+            [(self.screen.left + self.screen.right) as f32 / 2.0 - s / 2.0, self.screen.bottom as f32 - s, s, s]
+        })
+    }
+
+    /// An animation may be wanted in a moment: have the GPU ready for it.
+    fn keep_warm(&mut self) {
+        if self.warm.is_none_or(|t| t.elapsed() > Duration::from_secs(5))
+            && let Some(g) = &self.genie
         {
-            self.places.insert(w.key.clone(), r);
+            self.warm = Some(Instant::now());
+            g.send(genie::Cmd::Warm);
+        }
+    }
+
+    /// Is the pointer on its way to the close button of the window in front?
+    fn watch_close(&mut self) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let moved = std::mem::replace(&mut self.pointer, (p.x, p.y)) != (p.x, p.y);
+        if !moved && self.hover.is_none() {
+            return;
+        }
+        let Some((win, r)) = self.wins.iter().find(|w| w.hwnd == self.front).and_then(|w| Some((w, wins::bounds(w.hwnd)?))) else {
+            self.hover = None;
+            return;
+        };
+        let (w, h) = ((260.0 * self.s.scale) as i32, (130.0 * self.s.scale) as i32);
+        let on = near_close(p, &r, self.s.scale) && !is_game(&win.key);
+        let hwnd = win.hwnd;
+        if on || p.x > r.right - w && p.x < r.right + w / 4 && p.y > r.top - h / 4 && p.y < r.top + h {
+            self.keep_warm();
+        }
+        // Store apps don't tell when their X is pressed: have a picture ready while it is pointed at.
+        if !on {
+            self.hover = None;
+        } else if self.hover.is_none_or(|(w, t)| w != hwnd || t.elapsed() > Duration::from_millis(2500)) {
+            self.hover = Some((hwnd, Instant::now()));
+            if let Some(g) = &self.genie {
+                g.send(genie::Cmd::Shoot(hwnd));
+            }
+        }
+    }
+
+    /// The next new window is one the user has just asked for.
+    pub fn expect_window(&mut self) {
+        if let Some(g) = &self.genie {
+            g.send(genie::Cmd::Warm);
+            self.started = Some(Instant::now());
+            self.await_window();
+        }
+    }
+
+    /// A mouse button went down in this window: on its close button?
+    pub fn pressed(&mut self, w: isize) {
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        if let (Some(g), Some(win), Some(r)) = (&self.genie, self.wins.iter().find(|x| x.hwnd == w), wins::bounds(w))
+            && near_close(p, &r, self.s.scale)
+            && !is_game(&win.key)
+        {
+            g.send(genie::Cmd::Shoot(w));
+        }
+    }
+
+    /// Close a window from the dock.
+    pub fn close_window(&self, w: isize) {
+        match &self.genie {
+            Some(g) if !wins::minimized(w) && !self.wins.iter().any(|x| x.hwnd == w && is_game(&x.key)) => g.send(genie::Cmd::Close(w)),
+            _ => wins::close(w),
         }
     }
 
@@ -507,7 +644,8 @@ impl Dock {
         let list = self.list.as_ref().and_then(|l| l.s.due);
         let start = self.start.as_ref().and_then(|l| l.s.due);
         let gone = (self.leaving && !self.s.shown).then(Instant::now);
-        [self.s.due, list, start, self.refresh_at, self.poll_at, self.out_until, gone].into_iter().flatten().min()
+        let look = (self.genie.is_some() && !self.fullscreen && !self.leaving).then_some(self.look_at);
+        [self.s.due, list, start, look, self.refresh_at, self.poll_at, self.out_until, gone].into_iter().flatten().min()
     }
 
     fn visible(&self) -> bool {
@@ -533,6 +671,19 @@ impl Dock {
         let mut asks = Vec::new();
         if self.refresh_at.is_some_and(|t| t <= soon) {
             self.refresh();
+        }
+        if self.look_at <= soon {
+            self.look_at = now + Duration::from_millis(200);
+            if self.genie.is_some() && !self.fullscreen {
+                self.watch_close();
+            }
+            self.expected.retain(|_, t| t.elapsed() < Duration::from_secs(40));
+            self.started.take_if(|t| t.elapsed() > Duration::from_secs(9));
+            if self.waiting() {
+                self.keep_warm();
+            } else if self.appears.take().is_some() {
+                self.seen.clear();
+            }
         }
         if self.out_until.is_some_and(|t| t <= soon) {
             // Still at the edge that called it: stay.
@@ -627,12 +778,7 @@ impl Dock {
         }
         if out.over {
             self.poll_at.get_or_insert(Instant::now() + Duration::from_millis(120));
-            if self.warm.is_none_or(|t| t.elapsed() > Duration::from_secs(20))
-                && let Some(g) = &self.genie
-            {
-                self.warm = Some(Instant::now());
-                g.send(genie::Cmd::Warm);
-            }
+            self.keep_warm();
             // The list of apps takes a moment to read: do that before Start is clicked.
             if self.cfg.own_start && self.start.is_none() && self.start_data.lock().is_ok_and(|d| !d.ready) {
                 self.load_start();
@@ -646,7 +792,7 @@ impl Dock {
         let click = out.click;
         self.out = out;
         if let Some(h) = click {
-            asks.extend(self.click(h, icons));
+            asks.extend(self.click(h));
         }
         // Out of sight: no windows in the way of a game, and no memory held for pictures.
         if self.out.hidden && !self.leaving && !self.visible() {
@@ -660,7 +806,7 @@ impl Dock {
 
     // ---------------- clicks ----------------
 
-    fn click(&mut self, h: Hit, icons: &Icons) -> Option<Ask> {
+    fn click(&mut self, h: Hit) -> Option<Ask> {
         if self.list.as_ref().is_some_and(|l| l.shown) {
             let again = self.list.as_ref().is_some_and(|l| l.from == h);
             self.close_list();
@@ -669,6 +815,10 @@ impl Dock {
             }
         }
         if self.start.as_ref().is_some_and(|s| s.shown) {
+            // The second half of a double click doesn't close it again.
+            if h == Hit::Start && self.start_at.elapsed() < Duration::from_millis(500) {
+                return None;
+            }
             self.close_start();
             if h == Hit::Start {
                 return None;
@@ -676,7 +826,8 @@ impl Dock {
         }
         match h {
             Hit::Start if self.cfg.own_start => {
-                self.open_start(icons);
+                self.start_at = Instant::now();
+                self.open_start();
                 return Some(Ask::FocusList);
             }
             Hit::Start => win_key(self.host, None),
@@ -691,8 +842,8 @@ impl Dock {
             Hit::App(k) => {
                 let (_, _, target, w) = self.groups().into_iter().find(|g| g.0 == k)?;
                 match w.as_slice() {
-                    [] => self.launch(k, &target, icons),
-                    [one] => self.toggle(*one, h, icons),
+                    [] => self.launch(k, &target),
+                    [one] => self.toggle(*one, h),
                     _ => {
                         self.open_list(h, Some((k, w)));
                         return Some(Ask::FocusList);
@@ -704,49 +855,44 @@ impl Dock {
     }
 
     /// Start (another copy of) an app.
-    pub fn launch(&mut self, key: u64, target: &str, icons: &Icons) {
+    pub fn launch(&mut self, key: u64, target: &str) {
         if self.launching.contains_key(&key) {
             return; // an impatient double click
         }
         self.launching.insert(key, Instant::now());
-        // Where will it open? Where it was last time, or else in the middle.
-        let place = self.groups().iter().find(|g| g.0 == key).and_then(|g| {
-            let t = self.resolved.get(&g.2).and_then(|r| r.as_ref()).map_or_else(|| g.2.to_lowercase(), |r| r.0.to_string_lossy().to_lowercase());
-            self.places.get(&t).copied()
-        });
-        let to = place.map_or_else(|| self.middle(), |r| rect_area(&r));
-        if let (Some(g), Some(icon)) = (&self.genie, self.icon_area(Hit::App(key))) {
-            g.send(genie::Cmd::Launch { key, icon, to, card: self.card(target, icons) });
+        self.expected.insert(key, Instant::now());
+        self.await_window();
+        if let Some(g) = &self.genie {
+            g.send(genie::Cmd::Warm);
         }
         apps::launch(target, "");
         self.s.request(Instant::now());
     }
 
     /// Bring a window to the front, out of the icon of `h` when it was minimised.
-    fn bring_up(&mut self, w: isize, h: Hit, icons: &Icons) {
+    fn bring_up(&mut self, w: isize, h: Hit) {
         self.urgent.remove(&w);
         match (&self.genie, self.icon_area(h)) {
             (Some(g), Some(icon)) if wins::minimized(w) => {
                 let to = wins::restored_bounds(w).map_or_else(|| self.middle(), |r| rect_area(&r));
-                let target = self.wins.iter().find(|x| x.hwnd == w).map_or("", |x| x.target.as_str());
-                g.send(genie::Cmd::Restore { hwnd: w, icon, to, card: self.card(target, icons) });
+                g.send(genie::Cmd::Restore { hwnd: w, icon, to });
             }
             _ => wins::activate(w),
         }
     }
 
     /// Bring a window up, or put it away when it is already in front.
-    fn toggle(&mut self, w: isize, h: Hit, icons: &Icons) {
+    fn toggle(&mut self, w: isize, h: Hit) {
         let icon = self.icon_area(h);
         if wins::minimized(w) {
-            self.bring_up(w, h, icons);
+            self.bring_up(w, h);
         } else if w == wins::foreground() {
             match (&self.genie, icon) {
                 (Some(g), Some(icon)) => g.send(genie::Cmd::Minimise { hwnd: w, icon }),
                 _ => wins::minimise(w),
             }
         } else {
-            self.bring_up(w, h, icons);
+            self.bring_up(w, h);
         }
     }
 
@@ -762,18 +908,6 @@ impl Dock {
         let (_, wa) = monitor_info(self.mon);
         let (w, h) = ((wa.right - wa.left) as f32, (wa.bottom - wa.top) as f32);
         [wa.left as f32 + w * 0.2, wa.top as f32 + h * 0.15, w * 0.6, h * 0.68]
-    }
-
-    fn card(&self, target: &str, icons: &Icons) -> Card {
-        let c = |u, v| {
-            let c = super::look::island_bg_at(u, v, 1.0).to_opaque();
-            [c.r(), c.g(), c.b()]
-        };
-        Card {
-            grad: [c(0.0, 0.0), c(1.0, 0.0), c(0.0, 1.0), c(1.0, 1.0)],
-            icon: icons.lock().ok().and_then(|i| i.get(target).cloned().flatten()),
-            scale: self.s.scale,
-        }
     }
 
     // ---------------- the list above the dock ----------------
@@ -826,8 +960,7 @@ impl Dock {
 
     // ---------------- RustTM's Start menu ----------------
 
-    fn open_start(&mut self, icons: &Icons) {
-        let _ = icons;
+    fn open_start(&mut self) {
         self.start = None;
         let k = self.s.scale;
         let (w, h) = ((start_ui::W * k).round() as i32, (start_ui::H * k).round() as i32);
@@ -913,6 +1046,7 @@ impl Dock {
     }
 
     fn paint_start(&mut self, at: Instant, next: &mut impl FnMut() -> Instant, icons: &Icons, tx: &Sender<String>, asks: &mut Vec<Ask>) {
+        self.keep_warm();
         let Some(s) = &mut self.start else { return };
         for t in s.pins.iter_mut().chain(&mut s.recent).chain(&mut s.all) {
             t.tex = s.tex.get(&t.id).map(TextureHandle::id);
@@ -942,8 +1076,7 @@ impl Dock {
         s.hover = out.hover;
         if out.hidden {
             self.start = None;
-            // The list is read again next time; only the names stay.
-            super::host::trim_heap();
+            self.prune = true;
             self.s.request(Instant::now());
             return;
         }
@@ -980,14 +1113,12 @@ impl Dock {
             s.s.request(Instant::now() + Duration::from_secs_f64(w.max(0.005)));
         }
         match out.click {
-            Some(start_ui::Hit::App(id)) => self.start_open(id, icons),
+            Some(start_ui::Hit::App(id)) => self.start_open(id),
             Some(start_ui::Hit::Settings) => {
-                self.close_start();
-                apps::launch("ms-settings:", "");
+                self.open_from_start("ms-settings:");
             }
             Some(start_ui::Hit::Account) => {
-                self.close_start();
-                apps::launch("ms-settings:yourinfo", "");
+                self.open_from_start("ms-settings:yourinfo");
             }
             Some(start_ui::Hit::Do(a)) => {
                 self.close_start();
@@ -998,14 +1129,15 @@ impl Dock {
     }
 
     /// Open an app from the menu; its window pours out of the Start button.
-    fn start_open(&mut self, id: u64, icons: &Icons) {
+    fn start_open(&mut self, id: u64) {
         let Some(a) = self.start.as_ref().and_then(|s| s.apps.get(&id)).cloned() else { return };
+        self.open_from_start(&a.target);
+    }
+
+    fn open_from_start(&mut self, target: &str) {
         self.close_start();
-        if let (Some(g), Some(icon)) = (&self.genie, self.icon_area(Hit::Start)) {
-            self.started = Some(Instant::now());
-            g.send(genie::Cmd::Launch { key: FROM_START, icon, to: self.middle(), card: self.card(&a.target, icons) });
-        }
-        apps::launch(&a.target, "");
+        self.expect_window();
+        apps::launch(target, "");
     }
 
     /// Something a key asked for.
@@ -1013,7 +1145,7 @@ impl Dock {
         self.ask.take()
     }
 
-    fn start_key(&mut self, vk: u16, icons: &Icons) {
+    fn start_key(&mut self, vk: u16) {
         let Some(s) = &mut self.start else { return };
         let last = s.all.len().saturating_sub(1);
         let searching = !s.query.trim().is_empty();
@@ -1022,7 +1154,7 @@ impl Dock {
             0x28 | 0x09 if searching => s.selected = if s.selected >= last { 0 } else { s.selected + 1 },
             0x0D if searching => {
                 match s.all.get(s.selected).map(|t| t.id) {
-                    Some(id) => self.start_open(id, icons),
+                    Some(id) => self.start_open(id),
                     None => {
                         self.close_start();
                         self.ask = Some(Ask::StartSearch);
@@ -1091,6 +1223,7 @@ impl Dock {
     }
 
     fn paint_list(&mut self, at: Instant, next: &mut impl FnMut() -> Instant, icons: &Icons, tx: &Sender<String>) {
+        self.keep_warm();
         let Some(l) = &mut self.list else { return };
         let targets: Vec<(u64, String)> = match &l.app {
             // One app's windows all have its icon: the names are what matters.
@@ -1147,7 +1280,7 @@ impl Dock {
         }
         if out.hidden {
             self.list = None;
-            super::host::trim_heap();
+            self.prune = true;
             self.s.request(Instant::now());
             return;
         }
@@ -1157,11 +1290,11 @@ impl Dock {
             l.s.request(Instant::now() + Duration::from_secs_f64(w.max(0.005)));
         }
         if let Some(h) = out.click {
-            self.list_click(h, icons);
+            self.list_click(h);
         }
     }
 
-    fn list_click(&mut self, h: ListHit, icons: &Icons) {
+    fn list_click(&mut self, h: ListHit) {
         let Some(l) = &mut self.list else { return };
         match h {
             ListHit::Box => {}
@@ -1170,7 +1303,7 @@ impl Dock {
                 if l.app.is_some() {
                     let (w, from) = (id as isize, l.from);
                     self.close_list();
-                    self.bring_up(w, from, icons);
+                    self.bring_up(w, from);
                     return;
                 }
                 let row = l.tasks.lock().ok().and_then(|t| t.iter().find(|t| t.id == id).map(|t| t.exe.clone()));
@@ -1195,7 +1328,7 @@ impl Dock {
             }
             ListHit::End(id) => {
                 if l.app.is_some() {
-                    wins::close(id as isize);
+                    self.close_window(id as isize);
                     return;
                 }
                 let row = l.tasks.lock().ok().and_then(|t| t.iter().find(|t| t.id == id).cloned());
@@ -1207,9 +1340,9 @@ impl Dock {
     }
 
     /// A key while the list has the keyboard.
-    pub fn key(&mut self, vk: u16, icons: &Icons) {
+    pub fn key(&mut self, vk: u16) {
         if self.start.as_ref().is_some_and(|s| s.shown) {
-            return self.start_key(vk, icons);
+            return self.start_key(vk);
         }
         let Some(l) = &mut self.list else { return };
         let last = l.rows.len().saturating_sub(1);
@@ -1218,7 +1351,7 @@ impl Dock {
             0x28 | 0x09 => l.selected = if l.selected >= last { 0 } else { l.selected + 1 },
             0x0D => {
                 if let Some(id) = l.rows.get(l.selected).map(|r| r.id) {
-                    self.list_click(ListHit::Open(id), icons);
+                    self.list_click(ListHit::Open(id));
                 }
                 return;
             }
@@ -1344,17 +1477,26 @@ impl Dock {
         match code & 0xFFFF {
             // activated
             4 | RUDE => {
-                self.remember_place();
                 self.front = wins::foreground();
                 self.urgent.remove(&self.front);
                 self.set_fullscreen(crate::sys::gamewin::fullscreen_foreground().is_some());
-                // An app that was already running and only came forward.
-                if !self.launching.is_empty()
-                    && let Some(w) = self.wins.iter().find(|w| w.hwnd == self.front).cloned()
-                {
-                    self.landed(&w);
+                // Something was asked for: some windows (Store apps, Settings) only count as
+                // open from this moment on.
+                if self.started.is_some() || !self.launching.is_empty() {
+                    // Not every window is reported as shown: Settings only comes up as it is activated.
+                    self.appeared(self.front, 0);
+                    let before = self.wins.len();
+                    self.refresh();
+                    // It was running already and only came forward.
+                    if let Some(k) = self.wins.iter().find(|w| w.hwnd == self.front).map(|w| self.key_of(w)) {
+                        self.launching.remove(&k);
+                        if self.wins.len() == before {
+                            self.expected.remove(&k);
+                        }
+                    }
+                } else {
+                    self.soon(15);
                 }
-                self.soon(15);
             }
             FLASH => {
                 if w != wins::foreground() {
@@ -1365,7 +1507,15 @@ impl Dock {
                     self.wake();
                 }
             }
-            1 | 2 => self.soon(10),
+            1 if self.started.is_some() || !self.launching.is_empty() => self.refresh(),
+            2 => {
+                // Closed (or gone to the background): into its icon, if there is a picture.
+                if let (Some(g), Some(win)) = (&self.genie, self.wins.iter().find(|x| x.hwnd == w)) {
+                    g.send(genie::Cmd::Closed { hwnd: w, icon: self.home_of(self.key_of(win)), since: Instant::now() });
+                }
+                self.soon(10);
+            }
+            1 => self.soon(10),
             // title changed, replaced, …
             _ => self.soon(150),
         }
@@ -1381,7 +1531,7 @@ impl Dock {
     }
 
     /// Mouse messages of the dock's windows.
-    pub fn mouse(&mut self, w: HWND, msg: u32, x: i32, y: i32, icons: &Icons) -> Option<Ask> {
+    pub fn mouse(&mut self, w: HWND, msg: u32, x: i32, y: i32) -> Option<Ask> {
         const LEAVE: u32 = 0x02A3;
         if w == self.sensor {
             if msg == WM_MOUSEMOVE && !self.visible() {
@@ -1425,7 +1575,7 @@ impl Dock {
                 if let Some(Hit::App(k)) = hit
                     && let Some(g) = self.groups().into_iter().find(|g| g.0 == k)
                 {
-                    self.launch(k, &g.2, icons);
+                    self.launch(k, &g.2);
                 }
             }
             _ => {}
@@ -1461,6 +1611,82 @@ impl Dock {
             }
         }
     }
+}
+
+/// Windows tells us whenever a mouse button goes down in some window (it "captures" the mouse).
+struct Presses(HWINEVENTHOOK);
+
+static PRESS_HOST: AtomicIsize = AtomicIsize::new(0);
+
+impl Presses {
+    fn start(host: HWND) -> Option<Self> {
+        PRESS_HOST.store(host.0 as isize, Ordering::Relaxed);
+        let h = unsafe {
+            SetWinEventHook(EVENT_SYSTEM_CAPTURESTART, EVENT_SYSTEM_CAPTURESTART, None, Some(on_press), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)
+        };
+        (!h.is_invalid()).then_some(Self(h))
+    }
+}
+
+impl Drop for Presses {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWinEvent(self.0);
+        }
+    }
+}
+
+unsafe extern "system" fn on_press(_: HWINEVENTHOOK, _: u32, w: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let host = HWND(PRESS_HOST.load(Ordering::Relaxed) as *mut _);
+    unsafe {
+        let root = GetAncestor(w, GA_ROOT);
+        let _ = PostMessageW(Some(host), WM_PRESS, WPARAM(root.0 as usize), LPARAM(0));
+    }
+}
+
+/// Windows tells us whenever a window becomes visible. Only listened to while one is expected.
+struct Appears([HWINEVENTHOOK; 2]);
+
+impl Appears {
+    fn start(host: HWND) -> Option<Self> {
+        PRESS_HOST.store(host.0 as isize, Ordering::Relaxed);
+        let hook = |e| unsafe { SetWinEventHook(e, e, None, Some(on_appear), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+        // Store apps are "shown" long before they are uncovered.
+        let h = Self([hook(EVENT_OBJECT_SHOW), hook(EVENT_OBJECT_UNCLOAKED)]);
+        (!h.0[0].is_invalid()).then_some(h)
+    }
+}
+
+impl Drop for Appears {
+    fn drop(&mut self) {
+        for h in self.0.iter().filter(|h| !h.is_invalid()) {
+            unsafe {
+                let _ = UnhookWinEvent(*h);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn on_appear(_: HWINEVENTHOOK, _: u32, w: HWND, object: i32, child: i32, _: u32, at: u32) {
+    // Every button and menu reports here too.
+    if object != OBJID_WINDOW.0 || child != 0 || w.is_invalid() || unsafe { GetAncestor(w, GA_ROOT) } != w {
+        return;
+    }
+    let host = HWND(PRESS_HOST.load(Ordering::Relaxed) as *mut _);
+    unsafe {
+        let _ = PostMessageW(Some(host), WM_APPEARED, WPARAM(w.0 as usize), LPARAM(at as isize));
+    }
+}
+
+/// Is the pointer on (or right next to) the close button of a window with these bounds?
+fn near_close(p: POINT, r: &RECT, scale: f32) -> bool {
+    let (w, h) = ((64.0 * scale) as i32, (52.0 * scale) as i32);
+    p.x >= r.right - w && p.x <= r.right && p.y >= r.top && p.y <= r.top + h
+}
+
+/// Games are never touched or photographed: some watch closely for that.
+fn is_game(key: &str) -> bool {
+    ["\\steamapps\\common\\", "\\riot games\\", "\\epic games\\", "\\xboxgames\\", "\\call of duty", "\\fivem", "\\redm", "\\rockstar games\\"].iter().any(|g| key.contains(g))
 }
 
 pub struct AppInfo {
@@ -1608,6 +1834,15 @@ impl Drop for Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_button_zone() {
+        let r = RECT { left: 100, top: 50, right: 1100, bottom: 800 };
+        assert!(near_close(POINT { x: 1080, y: 60 }, &r, 1.0) && near_close(POINT { x: 1099, y: 51 }, &r, 1.0));
+        assert!(!near_close(POINT { x: 990, y: 60 }, &r, 1.0) && !near_close(POINT { x: 1080, y: 200 }, &r, 1.0));
+        assert!(near_close(POINT { x: 990, y: 60 }, &r, 2.0));
+        assert!(is_game(r"c:\program files (x86)\steam\steamapps\common\x\x.exe") && !is_game(r"c:\program files (x86)\steam\steam.exe"));
+    }
 
     #[test]
     fn background_apps() {

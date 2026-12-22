@@ -1,21 +1,25 @@
 //! The genie: windows pour out of their dock icon when they open, and back into it when they
-//! are minimised.
+//! are minimised or closed.
 //!
 //! Runs on its own thread with its own GPU window over the screen, so nothing else RustTM does
-//! can make it stutter. A picture of the window (or, for an app that is just starting, a glass
-//! card with its icon) is drawn as ~100 rows whose shape the vertex shader works out for the
-//! exact time of each frame. The GPU is only held while the dock is being used: everything is
-//! released after half a minute without an animation.
+//! can make it stutter. A picture of the window is drawn as ~100 rows whose shape the vertex
+//! shader works out for the exact time of each frame.
 //!
-//! Pictures of minimised windows stay in memory only, at reduced size, and are dropped when the
-//! window opens again or closes.
+//! A window that opens is already on screen when we hear of it. It is covered at once with a
+//! picture of what was behind it, and then flows out of its icon over that. When this can't
+//! start straight away (the GPU isn't ready), the window simply opens: an animation that comes
+//! after the window is worse than none.
+//!
+//! The GPU is only held while the dock is in use. Pictures of windows stay in memory only, at
+//! reduced size, and are dropped when the window opens again or closes.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{COLORREF, HMODULE, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob};
 use windows::Win32::Graphics::Direct3D11::*;
@@ -31,27 +35,20 @@ use super::wins;
 
 /// Left, top, width, height in screen pixels.
 pub type Area = [f32; 4];
-pub type Image = Arc<(usize, usize, Vec<u8>)>;
-
-/// What a starting app's card looks like.
-#[derive(Clone)]
-pub struct Card {
-    /// The theme's gradient: top left, top right, bottom left, bottom right.
-    pub grad: [[u8; 3]; 4],
-    pub icon: Option<Image>,
-    /// Pixels per point.
-    pub scale: f32,
-}
 
 pub enum Cmd {
-    /// The pointer is on the dock: get the GPU ready.
+    /// The dock is being used: get the GPU ready.
     Warm,
-    /// An app was started: pour its card out of the icon into `to`.
-    Launch { key: u64, icon: Area, to: Area, card: Card },
-    /// …and its window is there now.
-    Landed { key: u64, at: Area },
+    /// This window has just opened (`since`).
+    Opened { hwnd: isize, icon: Area, since: Instant },
     Minimise { hwnd: isize, icon: Area },
-    Restore { hwnd: isize, icon: Area, to: Area, card: Card },
+    Restore { hwnd: isize, icon: Area, to: Area },
+    /// Its close button is being pressed: take a picture while there is something to see.
+    Shoot(isize),
+    /// Take a picture, then close it.
+    Close(isize),
+    /// It has closed (`since`).
+    Closed { hwnd: isize, icon: Area, since: Instant },
     /// The window is gone (or was opened some other way).
     Forget(isize),
 }
@@ -85,11 +82,16 @@ pub fn wanted() -> bool {
     on.as_bool()
 }
 
-const IDLE: Duration = Duration::from_secs(30);
-const KEEP: usize = 6;
-const POUR: f32 = 0.46;
-/// How long a card waits for its window.
-const WAIT: Duration = Duration::from_millis(1300);
+/// How long the GPU is kept after the last use.
+const IDLE: Duration = Duration::from_secs(12);
+const KEEP: usize = 5;
+const POUR: f32 = 0.42;
+/// Later than this after a window opened or closed, playing would look like it happened twice.
+const LATE: Duration = Duration::from_millis(60);
+/// Windows itself fades a closing window out for a moment: that hides a slightly later start.
+const LATE_CLOSE: Duration = Duration::from_millis(75);
+/// A picture taken when the close button was pressed is only good for this long.
+const FRESH: Duration = Duration::from_secs(4);
 
 struct Shot {
     w: usize,
@@ -97,13 +99,15 @@ struct Shot {
     /// BGRA
     px: Vec<u8>,
     at: Area,
+    taken: Instant,
+    /// Of a minimised window: kept until that opens again.
+    kept: bool,
 }
 
 fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
     let mut gpu: Option<Gpu> = None;
     let mut failed = false;
     let mut shots: HashMap<isize, Shot> = HashMap::new();
-    let mut order: Vec<isize> = Vec::new();
     let mut queue: VecDeque<Cmd> = VecDeque::new();
     loop {
         let cmd = match queue.pop_front() {
@@ -111,13 +115,14 @@ fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
             None => {
                 let idle = Instant::now();
                 let r = loop {
-                    if gpu.is_none() {
+                    shots.retain(|_, s| s.kept || s.taken.elapsed() < FRESH);
+                    if gpu.is_none() && shots.values().all(|s| s.kept) {
                         break rx.recv().map_err(|_| RecvTimeoutError::Disconnected);
                     }
                     // This thread has a window now: it must keep answering Windows.
                     pump();
                     match rx.recv_timeout(Duration::from_millis(60)) {
-                        Err(RecvTimeoutError::Timeout) if idle.elapsed() < IDLE => {}
+                        Err(RecvTimeoutError::Timeout) if gpu.is_none() || idle.elapsed() < IDLE => {}
                         r => break r,
                     }
                 };
@@ -125,27 +130,36 @@ fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
                     Ok(c) => c,
                     Err(RecvTimeoutError::Timeout) => {
                         gpu = None;
+                        crate::sys::winutil::trim_memory();
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
         };
-        if !matches!(cmd, Cmd::Forget(_) | Cmd::Landed { .. }) && gpu.is_none() && !failed {
+        // Pictures first: the window may be gone by the time the GPU is ready.
+        if let Cmd::Shoot(h) | Cmd::Close(h) = cmd {
+            if let Some(s) = shoot(h) {
+                shots.insert(h, s);
+            }
+            if matches!(cmd, Cmd::Close(_)) {
+                wins::close(h);
+            }
+        }
+        if !matches!(cmd, Cmd::Forget(_)) && gpu.is_none() && !failed {
             gpu = Gpu::new(class, screen).ok();
             // No usable GPU: windows then simply open and close.
             failed = gpu.is_none();
         }
         let more = Next { rx: &rx, queue: &mut queue };
         match cmd {
-            Cmd::Warm | Cmd::Landed { .. } => {}
+            Cmd::Warm | Cmd::Shoot(_) | Cmd::Close(_) => {}
             Cmd::Forget(h) => {
                 shots.remove(&h);
-                order.retain(|x| *x != h);
             }
             Cmd::Minimise { hwnd, icon } => {
                 let shot = gpu.is_some().then(|| shoot(hwnd)).flatten();
-                let Some((g, shot)) = gpu.as_mut().zip(shot) else {
+                let Some((g, mut shot)) = gpu.as_mut().zip(shot) else {
                     minimise(hwnd);
                     continue;
                 };
@@ -158,66 +172,147 @@ fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
                         if !g.draw(shot.at, icon, 0.0, 1.0) || !quietly(|| minimise(hwnd)) {
                             return Then::Stop;
                         }
-                        Then::Pour { from: 0.0, to: 1.0, at: shot.at, icon, key: None }
+                        Then::Pour { from: 0.0, to: 1.0, at: shot.at, icon }
                     });
                 if ok && wins::minimized(hwnd) {
-                    order.retain(|x| *x != hwnd);
-                    order.push(hwnd);
+                    shot.kept = true;
                     shots.insert(hwnd, shot);
-                    if order.len() > KEEP {
-                        shots.remove(&order.remove(0));
+                    if shots.values().filter(|s| s.kept).count() > KEEP
+                        && let Some(h) = shots.iter().filter(|s| s.1.kept).min_by_key(|s| s.1.taken).map(|s| *s.0)
+                    {
+                        shots.remove(&h);
                     }
                 } else if !wins::minimized(hwnd) {
                     minimise(hwnd);
                 }
             }
-            Cmd::Restore { hwnd, icon, to, card } => {
+            Cmd::Closed { hwnd, icon, since } => {
+                let shot = shots.remove(&hwnd).filter(|s| s.taken.elapsed() < FRESH && since.elapsed() < LATE_CLOSE);
+                if let Some((g, s)) = gpu.as_mut().zip(shot)
+                    && g.picture(s.w, s.h, &s.px).is_ok()
+                {
+                    let at = s.at;
+                    drop(s);
+                    g.play(below, more, |_, step| if step == 0 { Then::Pour { from: 0.0, to: 1.0, at, icon } } else { Then::Stop });
+                }
+            }
+            Cmd::Restore { hwnd, icon, to } => {
                 let shot = shots.remove(&hwnd);
-                order.retain(|x| *x != hwnd);
                 let Some(g) = gpu.as_mut() else {
                     wins::activate(hwnd);
                     continue;
                 };
-                let (w, h, px, at) = match shot {
-                    Some(s) => (s.w, s.h, s.px, s.at),
-                    None => {
-                        let (w, h, px) = card_picture(&card, to);
-                        (w, h, px, to)
+                match shot {
+                    Some(s) if g.picture(s.w, s.h, &s.px).is_ok() => {
+                        let at = s.at;
+                        drop(s);
+                        g.play(below, more, |_, step| match step {
+                            0 => Then::Pour { from: 1.0, to: 0.0, at, icon },
+                            1 => {
+                                quietly(|| {
+                                    wins::activate(hwnd);
+                                    true
+                                });
+                                // A moment for the window to draw itself under its picture.
+                                Then::Fade { hold: 0.07, fade: 0.12, at }
+                            }
+                            _ => Then::Stop,
+                        });
                     }
-                };
-                if g.picture(w, h, &px).is_ok() {
-                    drop(px);
-                    g.play(below, more, |_, step| match step {
-                        0 => Then::Pour { from: 1.0, to: 0.0, at, icon, key: None },
-                        1 => {
-                            quietly(|| {
-                                wins::activate(hwnd);
-                                true
-                            });
-                            // A moment for the window to draw itself under its picture.
-                            Then::Fade { hold: 0.07, fade: 0.12, at }
-                        }
-                        _ => Then::Stop,
-                    });
+                    // Minimised some other way: there is no picture of it yet.
+                    _ => reveal(g, below, more, hwnd, icon, to, false, || {
+                        quietly(|| {
+                            wins::activate(hwnd);
+                            settle(|| !wins::minimized(hwnd))
+                        });
+                    }),
                 }
                 if wins::minimized(hwnd) {
                     wins::activate(hwnd);
                 }
             }
-            Cmd::Launch { key, icon, to, card } => {
-                let Some(g) = gpu.as_mut() else { continue };
-                let (w, h, px) = card_picture(&card, to);
-                if g.picture(w, h, &px).is_ok() {
-                    drop(px);
-                    g.play(below, more, |_, step| match step {
-                        0 => Then::Pour { from: 1.0, to: 0.0, at: to, icon, key: Some(key) },
-                        1 => Then::Wait { key, at: to },
-                        _ => Then::Stop,
-                    });
+            Cmd::Opened { hwnd, icon, since } => {
+                if let (Some(g), Some(r)) = (gpu.as_mut(), wins::bounds(hwnd))
+                    && since.elapsed() < LATE
+                {
+                    let at = [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32];
+                    reveal(g, below, more, hwnd, icon, at, true, || {});
                 }
             }
         }
     }
+}
+
+/// Pour a window out of its icon that is on screen already, or gets there with `open`.
+fn reveal(g: &mut Gpu, below: HWND, more: Next, hwnd: isize, icon: Area, to: Area, fresh: bool, open: impl FnOnce()) {
+    // What is there without the window, with room for its shadow.
+    const M: f32 = 26.0;
+    let around = |a: Area| [a[0] - M, a[1] - M, a[2] + 2.0 * M, a[3] + 2.0 * M];
+    if !grab(around(to)).is_some_and(|(w, h, px, at)| g.backdrop(w, h, &px, at).is_ok()) {
+        return open();
+    }
+    let mut open = Some(open);
+    let mut at = to;
+    g.view = None;
+    g.play(below, more, |g, step| match step {
+        0 => {
+            if !g.draw([0.0; 4], [0.0; 4], 0.0, 1.0) {
+                return Then::Stop;
+            }
+            if let Some(f) = open.take() {
+                f();
+            }
+            // Many programs show an empty window first: give them a moment for their content.
+            // One that is only just starting gets longer, and often still changes its size: with
+            // the cover on, the screen shows what is behind it wherever it goes.
+            let behind = fresh.then(|| {
+                let _ = unsafe { DwmFlush() };
+                grab([g.origin.0, g.origin.1, g.size.0, g.size.1])
+            }).flatten();
+            let limit = Duration::from_millis(if fresh && !wins::above_us(hwnd) { 550 } else { 130 });
+            let start = Instant::now();
+            let mut moved = start;
+            let mut best: Option<Shot> = None;
+            while start.elapsed() < limit {
+                if fresh {
+                    let Some(r) = wins::bounds(hwnd) else { return Then::Stop };
+                    let now = [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32];
+                    if now != at {
+                        (at, moved) = (now, Instant::now());
+                        best = None;
+                        let Some((w, h, px, a)) = behind.as_ref().and_then(|(w, h, px, a)| cut(px, *w, *h, *a, around(now))) else {
+                            break;
+                        };
+                        if g.backdrop(w, h, &px, a).is_err() || !g.draw([0.0; 4], [0.0; 4], 0.0, 1.0) {
+                            return Then::Stop;
+                        }
+                    }
+                }
+                if let Some(s) = shoot(hwnd) {
+                    let full = !plain(&s);
+                    best = Some(s);
+                    if full && (!fresh || moved.elapsed() > Duration::from_millis(40)) {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(18));
+                pump();
+            }
+            // An administrator's window can't be asked for its picture: take it off the screen.
+            drop(behind);
+            let best = best.or_else(|| g.look_under(hwnd));
+            match best {
+                Some(s) if g.picture(s.w, s.h, &s.px).is_ok() => {
+                    at = s.at;
+                    Then::Pour { from: 1.0, to: 0.0, at, icon }
+                }
+                _ => Then::Fade { hold: 0.0, fade: 0.08, at },
+            }
+        }
+        1 => Then::Fade { hold: 0.03, fade: 0.11, at },
+        _ => Then::Stop,
+    });
+    g.under = None;
 }
 
 // ---------------- windows ----------------
@@ -261,18 +356,70 @@ fn quietly(f: impl FnOnce() -> bool) -> bool {
 
 /// A picture of what the window shows, without its shadow. `None` when it doesn't answer.
 fn shoot(h: isize) -> Option<Shot> {
-    let hwnd = HWND(h as *mut _);
-    let at = wins::bounds(h)?;
+    // A program that is busy starting can keep us waiting: ask from a thread of its own.
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let (tx, rx) = channel();
+    let made = std::thread::Builder::new().name("companion-shot".into()).spawn(move || {
+        let s = ask(h);
+        BUSY.store(false, Ordering::Release);
+        let _ = tx.send(s);
+    });
+    if made.is_err() {
+        BUSY.store(false, Ordering::Release);
+        return None;
+    }
+    rx.recv_timeout(Duration::from_millis(120)).ok().flatten()
+}
+
+/// Is there nothing in the picture but one colour?
+fn plain(s: &Shot) -> bool {
+    let at = |x: usize, y: usize| {
+        let i = (y * s.w + x) * 4;
+        [s.px[i], s.px[i + 1], s.px[i + 2]]
+    };
+    // Below the title bar, which is there from the start.
+    let (x0, y0) = (s.w / 12, s.h / 6);
+    let first = at(x0, y0);
+    (0..24).all(|j| (0..24).all(|i| at(x0 + (s.w - 2 * x0) * i / 24, y0 + (s.h - y0) * j / 25) == first))
+}
+
+/// This part of the screen as it is now.
+fn grab(a: Area) -> Option<(usize, usize, Vec<u8>, Area)> {
+    let (x, y, w, h) = (a[0].round() as i32, a[1].round() as i32, a[2].round() as i32, a[3].round() as i32);
+    if !(8..=16384).contains(&w) || !(8..=16384).contains(&h) {
+        return None;
+    }
+    let px = drawn(w, h, |dc| unsafe {
+        let screen = GetDC(None);
+        let ok = BitBlt(dc, 0, 0, w, h, Some(screen), x, y, SRCCOPY).is_ok();
+        ReleaseDC(None, screen);
+        ok
+    }, |src| src.to_vec())?;
+    Some((w as usize, h as usize, px, [x as f32, y as f32, w as f32, h as f32]))
+}
+
+/// The part `want` of a picture of the area `a`.
+fn cut(px: &[u8], w: usize, h: usize, a: Area, want: Area) -> Option<(usize, usize, Vec<u8>, Area)> {
+    let x0 = (want[0] - a[0]).max(0.0) as usize;
+    let y0 = (want[1] - a[1]).max(0.0) as usize;
+    let x1 = ((want[0] + want[2] - a[0]).max(0.0) as usize).min(w);
+    let y1 = ((want[1] + want[3] - a[1]).max(0.0) as usize).min(h);
+    if x1 <= x0 || y1 <= y0 || px.len() < w * h * 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+    for y in y0..y1 {
+        out.extend_from_slice(&px[(y * w + x0) * 4..(y * w + x1) * 4]);
+    }
+    Some((x1 - x0, y1 - y0, out, [a[0] + x0 as f32, a[1] + y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32]))
+}
+
+/// Let `draw` paint into a bitmap of this size, then read its pixels (BGRA).
+fn drawn<T>(w: i32, h: i32, draw: impl FnOnce(HDC) -> bool, read: impl FnOnce(&[u8]) -> T) -> Option<T> {
     unsafe {
-        if IsHungAppWindow(hwnd).as_bool() || SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 80, None).0 == 0 {
-            return None;
-        }
-        let mut full = RECT::default();
-        GetWindowRect(hwnd, &mut full).ok()?;
-        let (w, h) = (full.right - full.left, full.bottom - full.top);
-        if !(8..=16384).contains(&w) || !(8..=16384).contains(&h) {
-            return None;
-        }
         let dc = CreateCompatibleDC(None);
         if dc.is_invalid() {
             return None;
@@ -295,22 +442,40 @@ fn shoot(h: isize) -> Option<Shot> {
             return None;
         };
         let old = SelectObject(dc, bmp.into());
-        const PW_RENDERFULLCONTENT: u32 = 2;
-        let ok = PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool() && !bits.is_null();
-        let shot = ok.then(|| {
+        let ok = !bits.is_null() && draw(dc);
+        let out = ok.then(|| {
             let _ = GdiFlush();
-            let src = std::slice::from_raw_parts(bits as *const u8, w as usize * h as usize * 4);
+            read(std::slice::from_raw_parts(bits as *const u8, w as usize * h as usize * 4))
+        });
+        SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        out
+    }
+}
+
+fn ask(h: isize) -> Option<Shot> {
+    let hwnd = HWND(h as *mut _);
+    let at = wins::bounds(h)?;
+    unsafe {
+        if IsHungAppWindow(hwnd).as_bool() || SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 80, None).0 == 0 {
+            return None;
+        }
+        let mut full = RECT::default();
+        GetWindowRect(hwnd, &mut full).ok()?;
+        let (w, h) = (full.right - full.left, full.bottom - full.top);
+        if !(8..=16384).contains(&w) || !(8..=16384).contains(&h) {
+            return None;
+        }
+        const PW_RENDERFULLCONTENT: u32 = 2;
+        drawn(w, h, |dc| PrintWindow(hwnd, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool(), |src| {
             let x0 = (at.left - full.left).clamp(0, w - 1) as usize;
             let y0 = (at.top - full.top).clamp(0, h - 1) as usize;
             let cw = (at.right - at.left).clamp(1, w - x0 as i32) as usize;
             let ch = (at.bottom - at.top).clamp(1, h - y0 as i32) as usize;
             let (w, h, px) = reduce(src, w as usize, (x0, y0, cw, ch));
-            Shot { w, h, px, at: [at.left as f32, at.top as f32, cw as f32, ch as f32] }
-        });
-        SelectObject(dc, old);
-        let _ = DeleteObject(bmp.into());
-        let _ = DeleteDC(dc);
-        shot
+            Shot { w, h, px, at: [at.left as f32, at.top as f32, cw as f32, ch as f32], taken: Instant::now(), kept: false }
+        })
     }
 }
 
@@ -336,66 +501,6 @@ fn reduce(src: &[u8], stride: usize, (x0, y0, w, h): (usize, usize, usize, usize
         }
     }
     (ow, oh, out)
-}
-
-/// The glass card of an app that is starting (BGRA, half size).
-fn card_picture(c: &Card, to: Area) -> (usize, usize, Vec<u8>) {
-    let (w, h) = (((to[2] / 2.0) as usize).clamp(16, 2048), ((to[3] / 2.0) as usize).clamp(16, 2048));
-    let mut px = Vec::with_capacity(w * h * 4);
-    let g = c.grad.map(|c| c.map(|v| v as f32));
-    for y in 0..h {
-        let v = y as f32 / h as f32;
-        for x in 0..w {
-            let u = x as f32 / w as f32;
-            let sheen = 14.0 * (1.0 - v * 2.0).max(0.0);
-            for i in [2, 1, 0] {
-                let top = g[0][i] + (g[1][i] - g[0][i]) * u;
-                let bottom = g[2][i] + (g[3][i] - g[2][i]) * u;
-                px.push((top + (bottom - top) * v + sheen).clamp(0.0, 255.0) as u8);
-            }
-            px.push(255);
-        }
-    }
-    if let Some(icon) = &c.icon {
-        let (iw, ih, rgba) = &**icon;
-        let side = ((44.0 * c.scale) as usize).min(w.min(h) * 2 / 3).max(8);
-        if *iw > 0 && *ih > 0 && rgba.len() >= iw * ih * 4 {
-            let (ox, oy) = ((w - side) / 2, (h - side) / 2);
-            for y in 0..side {
-                for x in 0..side {
-                    let q = sample(rgba, *iw, *ih, (x as f32 + 0.5) / side as f32, (y as f32 + 0.5) / side as f32);
-                    let at = ((oy + y) * w + ox + x) * 4;
-                    for i in 0..3 {
-                        px[at + i] = (px[at + i] as f32 * (1.0 - q[3]) + q[2 - i] * q[3]) as u8;
-                    }
-                }
-            }
-        }
-    }
-    (w, h, px)
-}
-
-/// Bilinear sample of straight RGBA; alpha comes back as 0..1.
-fn sample(px: &[u8], w: usize, h: usize, u: f32, v: f32) -> [f32; 4] {
-    let (x, y) = ((u * w as f32 - 0.5).max(0.0), (v * h as f32 - 0.5).max(0.0));
-    let (x0, y0) = ((x as usize).min(w - 1), (y as usize).min(h - 1));
-    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-    let (fx, fy) = (x.fract(), y.fract());
-    let mut out = [0.0; 4];
-    let mut sum = 0.0;
-    for (xx, yy, k) in [(x0, y0, (1.0 - fx) * (1.0 - fy)), (x1, y0, fx * (1.0 - fy)), (x0, y1, (1.0 - fx) * fy), (x1, y1, fx * fy)] {
-        let i = (yy * w + xx) * 4;
-        let a = px[i + 3] as f32 / 255.0 * k;
-        for c in 0..3 {
-            out[c] += px[i + c] as f32 * a;
-        }
-        sum += a;
-    }
-    if sum > 0.0 {
-        out[..3].iter_mut().for_each(|c| *c /= sum);
-    }
-    out[3] = sum;
-    out
 }
 
 // ---------------- drawing ----------------
@@ -464,12 +569,9 @@ struct Consts {
 
 enum Then {
     /// Move between the window (0) and the icon (1).
-    /// `key`: the app whose window it is heading for, if that isn't there yet.
-    Pour { from: f32, to: f32, at: Area, icon: Area, key: Option<u64> },
+    Pour { from: f32, to: f32, at: Area, icon: Area },
     /// Stay, then fade away.
     Fade { hold: f32, fade: f32, at: Area },
-    /// Stay until the app's window is there, glide to it and fade.
-    Wait { key: u64, at: Area },
     Stop,
 }
 
@@ -479,19 +581,14 @@ struct Next<'a> {
 }
 
 impl Next<'_> {
-    /// Take in what was asked meanwhile. Returns where the awaited window appeared.
-    fn poll(&mut self, key: Option<u64>) -> Option<Area> {
+    /// Take in what was asked meanwhile.
+    fn poll(&mut self) {
         self.queue.extend(self.rx.try_iter());
-        let i = self.queue.iter().position(|c| matches!(c, Cmd::Landed { key: k, .. } if Some(*k) == key))?;
-        match self.queue.remove(i) {
-            Some(Cmd::Landed { at, .. }) => Some(at),
-            _ => None,
-        }
     }
 
     /// Someone is waiting: hurry.
     fn waiting(&self) -> bool {
-        self.queue.iter().any(|c| matches!(c, Cmd::Launch { .. } | Cmd::Minimise { .. } | Cmd::Restore { .. }))
+        self.queue.iter().any(|c| matches!(c, Cmd::Opened { .. } | Cmd::Minimise { .. } | Cmd::Restore { .. }))
     }
 }
 
@@ -505,6 +602,8 @@ struct Gpu {
     target: Option<ID3D11RenderTargetView>,
     consts: ID3D11Buffer,
     view: Option<ID3D11ShaderResourceView>,
+    /// What is drawn below the picture, and where.
+    under: Option<(ID3D11ShaderResourceView, Area)>,
     scale: f32,
     _dcomp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
 }
@@ -517,8 +616,14 @@ fn compile(entry: PCSTR, model: PCSTR) -> windows::core::Result<ID3DBlob> {
     code.ok_or_else(windows::core::Error::empty)
 }
 
-fn bytes(b: &ID3DBlob) -> &[u8] {
-    unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) }
+/// The compiled shaders. Compiled once: that is a good part of the time it takes to get ready.
+fn shaders() -> windows::core::Result<(&'static [u8], &'static [u8])> {
+    static CODE: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
+    if CODE.get().is_none() {
+        let copy = |b: ID3DBlob| unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec() };
+        let _ = CODE.set((copy(compile(s!("vs"), s!("vs_4_0"))?), copy(compile(s!("ps"), s!("ps_4_0"))?)));
+    }
+    CODE.get().map(|c| (&c.0[..], &c.1[..])).ok_or_else(windows::core::Error::empty)
 }
 
 fn some<T>(o: Option<T>) -> windows::core::Result<T> {
@@ -594,10 +699,10 @@ impl Gpu {
             let back: ID3D11Texture2D = swap.GetBuffer(0)?;
             let mut rtv = None;
             dev.CreateRenderTargetView(&back, None, Some(&mut rtv))?;
-            let (vs, ps) = (compile(s!("vs"), s!("vs_4_0"))?, compile(s!("ps"), s!("ps_4_0"))?);
+            let (vs, ps) = shaders()?;
             let (mut v, mut p) = (None, None);
-            dev.CreateVertexShader(bytes(&vs), None, Some(&mut v))?;
-            dev.CreatePixelShader(bytes(&ps), None, Some(&mut p))?;
+            dev.CreateVertexShader(vs, None, Some(&mut v))?;
+            dev.CreatePixelShader(ps, None, Some(&mut p))?;
             let mut consts = None;
             let bd = D3D11_BUFFER_DESC {
                 ByteWidth: std::mem::size_of::<Consts>() as u32,
@@ -642,6 +747,7 @@ impl Gpu {
                 target: rtv,
                 consts,
                 view: None,
+                under: None,
                 scale,
                 _dcomp: (dc, target, visual),
             })
@@ -651,6 +757,32 @@ impl Gpu {
     /// Hand the picture to the GPU, with smaller versions for when it is squeezed.
     fn picture(&mut self, w: usize, h: usize, px: &[u8]) -> windows::core::Result<()> {
         self.view = None;
+        self.view = Some(self.texture(w, h, px)?);
+        Ok(())
+    }
+
+    fn backdrop(&mut self, w: usize, h: usize, px: &[u8], at: Area) -> windows::core::Result<()> {
+        self.under = Some((self.texture(w, h, px)?, at));
+        Ok(())
+    }
+
+    /// Off the screen, as if this overlay weren't there.
+    fn look_under(&self, hwnd: isize) -> Option<Shot> {
+        unsafe {
+            SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE).ok()?;
+            // Windows fades new windows in: wait for that to finish.
+            std::thread::sleep(Duration::from_millis(60));
+            let r = wins::bounds(hwnd).and_then(|r| {
+                grab([r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32])
+            });
+            let _ = SetWindowDisplayAffinity(self.hwnd, WDA_NONE);
+            let (w, h, px, at) = r?;
+            let (w, h, px) = reduce(&px, w, (0, 0, w, h));
+            Some(Shot { w, h, px, at, taken: Instant::now(), kept: false })
+        }
+    }
+
+    fn texture(&self, w: usize, h: usize, px: &[u8]) -> windows::core::Result<ID3D11ShaderResourceView> {
         if px.len() < w * h * 4 || w == 0 || h == 0 {
             return Err(windows::core::Error::empty());
         }
@@ -675,36 +807,43 @@ impl Gpu {
             self.dev.CreateShaderResourceView(&tex, None, Some(&mut view))?;
             let view = some(view)?;
             self.ctx.GenerateMips(&view);
-            self.view = Some(view);
+            Ok(view)
         }
-        Ok(())
     }
 
     /// Draw and show one frame; returns once the previous one is on screen (that paces the
     /// animation to the monitor). False = the GPU is gone (driver update, sleep).
     fn draw(&mut self, at: Area, icon: Area, t: f32, opacity: f32) -> bool {
         let shift = |a: Area| [a[0] - self.origin.0, a[1] - self.origin.1, a[2], a[3]];
-        let c = Consts {
-            win: shift(at),
+        let layer = |win: Area, t: f32, opacity: f32, radius: f32| Consts {
+            win: shift(win),
             icon: shift(icon),
             screen: [self.size.0, self.size.1],
             t,
-            // Melts into the icon at the very end.
-            opacity: opacity * (1.0 - ((t - 0.88) / 0.12).clamp(0.0, 1.0)),
-            radius: 9.0 * self.scale,
+            opacity,
+            radius,
             rows: (ROWS - 1) as f32,
             pad: [0.0; 2],
         };
+        // Flip-model swap chains unbind the target with every frame.
         unsafe {
-            self.ctx.UpdateSubresource(&self.consts, 0, None, (&raw const c).cast(), 0, 0);
-            // Flip-model swap chains unbind the target with every frame.
             self.ctx.OMSetRenderTargets(Some(&[self.target.clone()]), None);
             if let Some(t) = &self.target {
                 self.ctx.ClearRenderTargetView(t, &[0.0; 4]);
             }
-            self.ctx.PSSetShaderResources(0, Some(&[self.view.clone()]));
-            if opacity > 0.0 {
+            let show = |view: &ID3D11ShaderResourceView, c: Consts| {
+                self.ctx.UpdateSubresource(&self.consts, 0, None, (&raw const c).cast(), 0, 0);
+                self.ctx.PSSetShaderResources(0, Some(&[Some(view.clone())]));
                 self.ctx.Draw(ROWS * 2, 0);
+            };
+            if opacity > 0.0 {
+                if let Some((v, a)) = &self.under {
+                    show(v, layer(*a, 0.0, opacity, 0.0));
+                }
+                if let Some(v) = self.view.as_ref().filter(|_| at[2] > 0.0) {
+                    // Melts into the icon at the very end.
+                    show(v, layer(at, t, opacity * (1.0 - ((t - 0.88) / 0.12).clamp(0.0, 1.0)), 9.0 * self.scale));
+                }
             }
             pump();
             self.swap.Present(1, DXGI_PRESENT(0)).is_ok()
@@ -721,58 +860,30 @@ impl Gpu {
             let _ = SetWindowPos(self.hwnd, Some(below), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         let mut ok = true;
-        let mut landed = None;
-        // Where a pour ended up.
-        let mut here = [0.0; 4];
-        let key = |t: &Then| if let Then::Wait { key, .. } = t { Some(*key) } else { None };
         // No animation has more steps than this: whatever a plan says, it ends.
         for n in 0..4 {
-            let step = plan(self, n);
-            let waits_for = key(&step);
-            match step {
+            match plan(self, n) {
                 Then::Stop => {
                     ok = n > 0;
                     break;
                 }
-                Then::Pour { from, to, mut at, icon, key } => {
+                Then::Pour { from, to, at, icon } => {
                     let mut x = 0.0f32;
                     let mut last = Instant::now();
                     while x < 1.0 {
                         let now = Instant::now();
-                        let there = next.poll(key);
-                        landed = there.or(landed);
+                        next.poll();
                         let speed = if next.waiting() { 2.5 } else { 1.0 };
                         // A hiccup of the PC slows it down for a moment instead of jumping.
-                        let dt = now.duration_since(last).as_secs_f32().min(0.034);
-                        x += dt / POUR * speed;
-                        // The window is up already: bend towards where it really is.
-                        if let Some(l) = landed {
-                            let k = 1.0 - (-dt * 14.0).exp();
-                            at = std::array::from_fn(|i| at[i] + (l[i] - at[i]) * k);
-                            here = at;
-                        }
+                        x += now.duration_since(last).as_secs_f32().min(0.034) / POUR * speed;
                         last = now;
-                        let e = ease(x.min(1.0));
-                        if !self.draw(at, icon, from + (to - from) * e, 1.0) {
+                        if !self.draw(at, icon, from + (to - from) * ease(x.min(1.0)), 1.0) {
                             ok = false;
                             break;
                         }
                     }
                 }
-                Then::Fade { hold, fade, at } => ok = self.fade(at, at, hold, fade),
-                Then::Wait { at, .. } => {
-                    let until = Instant::now() + WAIT;
-                    // Nothing moves: no frames either, just look now and then.
-                    while landed.is_none() && Instant::now() < until && !next.waiting() {
-                        landed = next.poll(waits_for);
-                        if landed.is_none() {
-                            std::thread::sleep(Duration::from_millis(8));
-                        }
-                    }
-                    let at = if here[2] > 0.0 { here } else { at };
-                    let to = landed.unwrap_or(at);
-                    ok = self.fade(at, to, if landed.is_some() { 0.06 } else { 0.0 }, 0.20);
-                }
+                Then::Fade { hold, fade, at } => ok = self.fade(at, hold, fade),
             }
             if !ok {
                 break;
@@ -784,16 +895,15 @@ impl Gpu {
             self.ctx.PSSetShaderResources(0, Some(&[None]));
         }
         self.view = None;
+        self.under = None;
         pump();
         ok
     }
 
-    fn fade(&mut self, from: Area, to: Area, hold: f32, fade: f32) -> bool {
+    fn fade(&mut self, at: Area, hold: f32, fade: f32) -> bool {
         let start = Instant::now();
         loop {
             let t = start.elapsed().as_secs_f32();
-            let m = ease((t / (hold + fade)).min(1.0));
-            let at = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * m);
             let o = 1.0 - ((t - hold) / fade).clamp(0.0, 1.0);
             if !self.draw(at, at, 0.0, o) {
                 return false;
@@ -836,6 +946,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cuts_stay_inside() {
+        let px: Vec<u8> = (0..4 * 3 * 4).map(|i| (i / 4) as u8).collect();
+        let a = [100.0, 50.0, 4.0, 3.0];
+        let (w, h, p, at) = cut(&px, 4, 3, a, [102.0, 51.0, 9.0, 9.0]).unwrap();
+        assert_eq!((w, h, at), (2, 2, [102.0, 51.0, 2.0, 2.0]));
+        assert_eq!(p.chunks(4).map(|c| c[0]).collect::<Vec<_>>(), [6, 7, 10, 11]);
+        assert_eq!(cut(&px, 4, 3, a, [0.0, 0.0, 200.0, 200.0]).unwrap().0, 4);
+        assert!(cut(&px, 4, 3, a, [200.0, 50.0, 5.0, 5.0]).is_none());
+    }
+
+    #[test]
     fn pictures_are_cut_and_reduced() {
         // 4 × 3 picture, take the 2 × 2 at (1, 1).
         let src: Vec<u8> = (0..12u8).flat_map(|i| [i, i, i, 0]).collect();
@@ -849,12 +970,15 @@ mod tests {
     }
 
     #[test]
-    fn card_survives_any_size() {
-        let icon = Some(Arc::new((2, 2, vec![255u8; 16])));
-        let c = Card { grad: [[10, 20, 30]; 4], icon, scale: 1.5 };
-        for to in [[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 9000.0, 40.0], [0.0, 0.0, 1200.0, 800.0]] {
-            let (w, h, px) = card_picture(&c, to);
-            assert_eq!(px.len(), w * h * 4);
+    fn empty_windows_are_recognised() {
+        let mut s = Shot { w: 120, h: 90, px: vec![40; 120 * 90 * 4], at: [0.0; 4], taken: Instant::now(), kept: false };
+        assert!(plain(&s));
+        // A title bar alone doesn't count, content does.
+        s.px[..120 * 10 * 4].fill(200);
+        assert!(plain(&s));
+        for y in 40..60 {
+            s.px[(y * 120 + 30) * 4..(y * 120 + 80) * 4].fill(220);
         }
+        assert!(!plain(&s));
     }
 }
