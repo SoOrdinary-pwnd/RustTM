@@ -316,11 +316,34 @@ pub fn relaunch_as_admin() -> bool {
     r.0 as isize > 32
 }
 
+fn explorer_exe() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), std::path::PathBuf::from).join("explorer.exe")
+}
+
+/// `/select,"C:\Program Files\…"`
+fn select_arg(path: &Path) -> String {
+    format!("/select,\"{}\"", path.display())
+}
+
 pub fn open_file_location(path: &Path) {
-    let _ = Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn();
+    // Explorer reads its command line in its own way: only the path may be in quotes. With the
+    // quotes Rust puts around an argument with spaces, it opens Documents instead.
+    if path.exists() {
+        let _ = Command::new(explorer_exe()).raw_arg(select_arg(path)).spawn();
+    } else if let Some(dir) = path.ancestors().skip(1).find(|d| d.is_dir()) {
+        // The file is gone: at least its folder.
+        open_target(&dir.display().to_string());
+    }
 }
 
 pub fn open_url(url: &str) {
+    // Never as administrator, even when RustTM is: the browser would then run with those rights.
+    if is_admin() {
+        let u = url.to_string();
+        if std::thread::spawn(move || shell_execute_as_user(&u, "", "").is_ok()).join().unwrap_or(false) {
+            return;
+        }
+    }
     let url = HSTRING::from(url);
     unsafe {
         ShellExecuteW(None, w!("open"), &url, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
@@ -404,6 +427,16 @@ pub fn spawn_unelevated(exe: &Path, args: &str) -> bool {
     via_shell || Command::new(exe).args(args.split_whitespace()).spawn().is_ok()
 }
 
+/// Start a program as the signed-in user, also when RustTM runs as administrator (never with its
+/// rights: false when that isn't possible).
+pub fn run_as_user(exe: &Path, args: &str) -> bool {
+    if !is_admin() {
+        return Command::new(exe).args(args.split_whitespace()).spawn().is_ok();
+    }
+    let (exe, args) = (exe.display().to_string(), args.to_string());
+    std::thread::spawn(move || shell_execute_as_user(&exe, &args, "").is_ok()).join().unwrap_or(false)
+}
+
 fn shell_execute_as_user(file: &str, args: &str, dir: &str) -> windows::core::Result<()> {
     use windows::Win32::System::Com::{
         CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch,
@@ -478,5 +511,17 @@ pub fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
         let v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
         let _ = CloseHandle(m);
         (!v.Value.is_null()).then(|| std::slice::from_raw_parts(v.Value as *const u8, len))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// With a space in the path, Explorer used to open Documents.
+    #[test]
+    fn explorer_gets_the_path_it_understands() {
+        assert_eq!(select_arg(Path::new(r"C:\Program Files\My App\a, b.exe")), r#"/select,"C:\Program Files\My App\a, b.exe""#);
+        assert!(explorer_exe().is_file());
     }
 }

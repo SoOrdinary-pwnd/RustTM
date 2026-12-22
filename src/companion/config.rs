@@ -83,6 +83,8 @@ pub struct DockCfg {
     pub auto_hide: bool,
     /// RustTM's own Start menu instead of Windows' one.
     pub own_start: bool,
+    /// The Windows key opens it.
+    pub win_key: bool,
     /// Apps pinned in it; `None` = not set up yet.
     pub start_pins: Option<Vec<Shortcut>>,
     /// RustTM was given its place in the dock (once: it can be unpinned like any other app).
@@ -112,6 +114,7 @@ impl Default for DockCfg {
             genie: true,
             auto_hide: false,
             own_start: true,
+            win_key: true,
             start_pins: None,
             rusttm_added: false,
             pins: None,
@@ -180,7 +183,7 @@ impl Default for Config {
             island_stats: true,
             show_lyrics: true,
             show_weather: true,
-            city: "Abu Dhabi".into(),
+            city: String::new(),
             fahrenheit: false,
             show_seconds: false,
             clock_24h: None,

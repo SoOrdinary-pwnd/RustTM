@@ -35,6 +35,8 @@ pub enum Cmd {
     /// The main app's theme may have changed: re-read `settings.toml` and cross-fade the
     /// island / mini monitor colours.
     Theme,
+    /// Open (or close) RustTM's Start menu: the Windows key was tapped.
+    Start,
 }
 
 impl Cmd {
@@ -51,6 +53,7 @@ impl Cmd {
             Cmd::ResetIsland => 9,
             Cmd::Theme => 10,
             Cmd::ToggleDock => 11,
+            Cmd::Start => 12,
         }
     }
 
@@ -67,6 +70,7 @@ impl Cmd {
             9 => Cmd::ResetIsland,
             10 => Cmd::Theme,
             11 => Cmd::ToggleDock,
+            12 => Cmd::Start,
             _ => return None,
         })
     }

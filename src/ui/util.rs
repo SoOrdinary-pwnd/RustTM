@@ -645,12 +645,63 @@ pub mod ic {
     pub const CHEVRON_RIGHT: &str = "\u{E76C}";
     pub const OPEN: &str = "\u{E8A7}"; // OpenInNewWindow
     pub const DELETE: &str = "\u{E74D}";
+    pub const SPEED: &str = "\u{EC4A}"; // SpeedHigh
+    pub const CHIP: &str = "\u{E950}"; // Component (processors)
     pub const TREE: &str = "\u{E71D}"; // AllApps
 }
 
 /// Icon glyph + text in one string (the icon font is a fallback of the text font).
 pub fn itext(icon: &str, text: &str) -> String {
     format!("{icon}  {text}")
+}
+
+/// Esc closes an open details window (unless something is being typed into).
+pub fn esc_closes(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.focused().is_none()) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
+/// Room and spacing of a right-click menu. Call it first in every one.
+pub fn menu_style(ui: &mut Ui) {
+    ui.set_min_width(236.0);
+    ui.spacing_mut().button_padding = vec2(8.0, 6.0);
+    ui.spacing_mut().item_spacing.y = 1.0;
+}
+
+/// Name (and a short second line) of what the menu is about, under an icon drawn by `icon`.
+pub fn menu_head(ui: &mut Ui, name: &str, sub: &str, icon: impl FnOnce(&mut Ui)) {
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        icon(ui);
+        ui.vertical(|ui| {
+            ui.set_max_width(240.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add(egui::Label::new(strong(name)).selectable(false).truncate());
+            ui.add(egui::Label::new(RichText::new(sub).weak().small()).selectable(false).truncate());
+        });
+    });
+    ui.add_space(2.0);
+    ui.separator();
+}
+
+/// Icon in the accent colour + text; all of it red for things that end or stop something.
+pub fn menu_text(ui: &Ui, icon: &str, text: &str, danger: bool) -> egui::text::LayoutJob {
+    let v = ui.visuals();
+    let red = if v.dark_mode { Color32::from_rgb(255, 122, 112) } else { Color32::from_rgb(190, 36, 24) };
+    let (ic, tc) = if danger { (red, red) } else { (v.hyperlink_color, v.text_color()) };
+    let size = body_size(ui);
+    let mut job = egui::text::LayoutJob::default();
+    let f = |font: FontId, color: Color32| egui::TextFormat { font_id: font, color, valign: egui::Align::Center, ..Default::default() };
+    job.append(icon, 0.0, f(icon_font(size + 1.0), ic));
+    job.append(text, 12.0, f(FontId::proportional(size), tc));
+    job
+}
+
+/// One line of a right-click menu, as wide as the menu.
+pub fn menu_item(ui: &mut Ui, enabled: bool, icon: &str, text: &str, danger: bool, tip: &str) -> bool {
+    let job = menu_text(ui, icon, text, danger);
+    ui.add_enabled(enabled, egui::Button::new(job)).on_hover_text(tip).clicked()
 }
 
 /// Small "ⓘ" icon that explains something on hover.

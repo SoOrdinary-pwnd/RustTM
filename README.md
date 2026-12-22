@@ -5,77 +5,92 @@
 <h1 align="center">RustTM</h1>
 
 <p align="center">
-  A fast, lightweight task manager for Windows 10 and 11, written entirely in Rust.<br>
-  It can replace Windows Task Manager, and comes with a Dynamic Island, Gaming Mode and a one-click installer.
+  <b>A fast task manager for Windows 10 and 11, with a glass dock, its own Start menu and a Dynamic Island.</b><br>
+  Written entirely in Rust. One installer, no telemetry, no account, no ads.
 </p>
 
 <p align="center">
-  <a href="https://github.com/SoOrdinary-pwnd/RustTM/releases/latest"><b>⬇ Download the latest RustTM-Setup.exe</b></a>
+  <a href="https://github.com/SoOrdinary-pwnd/RustTM/releases/latest"><b>⬇ Download RustTM-Setup.exe</b></a>
+  &nbsp;·&nbsp; <a href="#features">Features</a>
+  &nbsp;·&nbsp; <a href="#install">Install</a>
+  &nbsp;·&nbsp; <a href="#privacy">Privacy</a>
+  &nbsp;·&nbsp; <a href="#build-from-source">Build</a>
 </p>
 
-<p align="center">No telemetry, no account, no ads.</p>
+![The dock and RustTM's Start menu](docs/screenshots/desktop.png)
+
+<p align="center"><i>The dock and the Start menu are off until you turn them on. RustTM works on its own as a task manager.</i></p>
+
+## A look around
 
 ![Processes](docs/screenshots/processes.png)
 
-| Performance | Settings and themes |
+| Performance | Settings, 15 themes |
 |---|---|
 | ![Performance](docs/screenshots/performance.png) | ![Settings](docs/screenshots/settings.png) |
 
-| Dynamic Island | Mini monitor |
-|---|---|
-| ![Dynamic Island](docs/screenshots/dynamic-island.png) | ![Mini monitor](docs/screenshots/mini-monitor.png) |
+**The dock**, with a right-click menu open
+
+![The dock](docs/screenshots/dock.png)
+
+**Dynamic Island**: home, tasks, calendar and controls
+
+<p align="center"><img src="docs/screenshots/dynamic-island.png" width="760" alt="Four tabs of the Dynamic Island"></p>
 
 ## Features
 
-**Processes**
-- Apps / Background / Windows groups, list and tree views; each app expands into its processes
-- CPU, memory, disk, GPU and GPU memory per process, with heat shading and live totals
-- End task, end process tree, suspend / resume, efficiency mode, priority, affinity, open file location
-- Real program icons and names, stable sorting, search by name, window title or PID
+### Task manager
 
-**Performance**
-- CPU (every core), memory, disks, network adapters and GPU (temperature, power, clocks and fan on NVIDIA)
-- Smooth live charts and a 7-day usage history with the apps that used the most
+- **Processes** by app, as a list or as a tree, with CPU, memory, disk, GPU and graphics memory for each
+- End task, end a whole tree, suspend and resume, efficiency mode, priority, affinity, open file location
+- **Performance**: every CPU core, memory, disks, network and GPU (with temperature, power, clock and fan on NVIDIA), plus 7 days of usage history and the apps that used the most
+- **Services** and **startup apps**: start, stop, change how they start, turn off what slows down sign-in (always reversible)
+- **Search everything** with Ctrl+K: pages, settings, tools, processes, services, startup apps, hardware. It opens the exact place.
+- Can open instead of Windows Task Manager (Ctrl+Shift+Esc), if you want
 
-**Services and startup apps**
-- Start, stop and restart services; change startup types
-- Enable / disable startup apps exactly like Task Manager (reversible)
+### Dock
 
-**Gaming Mode**
-- Raises the game's priority, puts background apps into efficiency mode (or suspends them), switches to a high-performance power plan
-- Optional in-game overlay with CPU / GPU / RAM / VRAM / temperature
-- Everything is restored when the game closes
+*Off until you turn it on in Settings.*
 
-**Search everything** (Ctrl+K)
-- Pages, settings, tools, processes, services, startup apps and hardware; opens the exact place
+- Your pinned and running apps on a glass dock in place of the taskbar, on any screen size, with the battery on laptops
+- Press **+** to choose from all your apps, or drag any app, file, folder or web link onto it. The dock only links to files; nothing is moved.
+- Right-click an app for its open windows, its file location, and to pin, move or close it
+- Windows pour out of their icon when they open and back into it when they close (genie animation)
+- An up arrow lists the apps running in the background, with a search that forgives typos
+- Every part can be removed or added: Start, search, background apps, quick controls, time, date, show desktop
+- The Windows taskbar always comes back when the dock is turned off or RustTM closes, even after a crash: a tiny helper watches over it
 
-**Dock** (off until you turn it on)
-- A glass dock with your pinned and running apps in place of the Windows taskbar. Fits any screen, shows the battery on laptops.
-- Every part can be removed or added: Start, search, background apps, quick controls, time, date, show desktop. Icon size, magnifying and auto-hide too. Right-click an app to pin, move or close it.
-- Its own Start menu: pinned and recent apps, all apps, search, your Windows name and picture, and the power buttons. (The Windows key still opens Windows' Start menu.)
-- The up arrow lists the apps running in the background, with the island's typo-tolerant search. Click one to open it, or end it.
-- Drag any app, file, folder or web link onto the dock to keep it there, or press the plus to choose from all your apps. The dock only links to files: nothing is moved.
-- Windows pour out of their icon when they open, and back into it when you minimise or close them (genie animation).
-- The Windows taskbar always comes back when the dock is turned off, RustTM closes or even crashes: a tiny helper process watches over it.
+### Start menu
 
-**Dynamic Island**
-- Now playing (Spotify and other media apps) with album art and synced lyrics, weather, clock and live CPU / GPU
-- Your own app shortcuts (the **+** tile adds any app), and a power menu
-- **Search** (Alt+Space): apps, open windows, Windows settings, files and sums; forgives typos and learns what you open
-- **Tasks**: live CPU / GPU / RAM and every app, with an End button
-- **Calendar** with reminders and notes; Windows notifies you when one is due
-- **Clipboard** history with pins, **Tools** (screenshot, colour picker, timer, temp cleanup ...) and **Controls** (volume, output device, brightness, Wi-Fi, Bluetooth, microphone, dark mode, power plan)
-- Follows RustTM's theme; drag it to any edge (vertical when docked to a side)
-- Stays on top of borderless and fullscreen games; while you play, clicks pass straight through to the game
-- A separate mini monitor ("Resources") can sit in any corner
+- Pinned and recent apps, all apps, search, your Windows name and picture, and the power buttons
+- **The Windows key opens it.** Win+D, Win+E and all the other combinations work as always, and full-screen games keep Windows' own behaviour. One switch turns this off.
 
-**Tools**
-- "What's locking this file?" with close / end / retry as administrator
+### Dynamic Island
+
+- Now playing with album art and synced lyrics, weather, clock, date, live CPU and GPU
+- **Search** (Alt+Space): apps, open windows, Windows settings, files and sums. It forgives typos and learns what you open.
+- **Tasks** with an End button, a **calendar** with reminders, **clipboard** history with pins
+- **Tools** (screenshot, colour picker, timer, temp cleanup …) and **controls** (volume, output device, brightness, Wi-Fi, Bluetooth, microphone, dark mode, power plan)
+- Drag it to any edge; on the left or right side it turns into a slim vertical capsule
+- Stays on top of borderless games, and clicks pass straight through to the game
+- A separate **mini monitor** shows CPU, GPU and RAM in any corner
+
+### Gaming Mode
+
+- Raises the game's priority, puts background apps into efficiency mode (or suspends them) and switches the power plan
+- Optional overlay with CPU, GPU, RAM, VRAM and temperature
+- Everything is put back when the game closes
+
+### Tools
+
+- **What's locking this file?** Shows which apps use a file or folder, and closes them. Also in Explorer's right-click menu.
 - Temp folder sizes and safe cleanup
 
-**Look and feel**
-- 15 themes (gradients, glass, Windows 11 Mica, Pure Black), accent colour, roundness, transparency, UI scale
-- Smooth colour transitions; "Reduce motion" option
+### Look and feel
+
+- 15 themes (gradients, glass, Windows 11 Mica, pure black), accent colour, roundness, transparency, text size and UI scale
+- The dock, Start menu, island and menus follow the theme
+- "Reduce motion" turns the animations off
 
 ## Install
 
@@ -94,11 +109,19 @@ The installer lets you choose:
 | Explorer "What's locking this?" | on |
 | Replace Task Manager (Ctrl+Shift+Esc and the taskbar) | off |
 
-RustTM installs for your user account (`%LOCALAPPDATA%\Programs\RustTM`). Running the installer again updates it and keeps your settings.
+RustTM installs for your user account (`%LOCALAPPDATA%\Programs\RustTM`).
 
 **"Windows protected your PC"?** The installer isn't signed with a paid code-signing certificate, so SmartScreen warns the first time it is run. Click **More info → Run anyway**.
 
 **Administrator permission:** Windows asks once during setup, for the options that need it ("Always open with administrator permission" and "Replace Task Manager"). After that RustTM opens without a prompt.
+
+## Updates
+
+**Automatic updates are off, and only you can turn them on:** Settings → Updates → *Update RustTM automatically*.
+
+- Turned on, RustTM looks at this repository's [latest release](https://github.com/SoOrdinary-pwnd/RustTM/releases/latest) once a day, downloads a newer `RustTM-Setup.exe` and installs it the next time you open RustTM. A download is only used when its size and SHA-256 match what GitHub lists for it.
+- Turned off, RustTM never contacts GitHub by itself. **Check now** looks once.
+- Or download the newest installer and run it. Your settings are kept.
 
 ## Uninstall
 
@@ -107,10 +130,14 @@ It removes the app, shortcuts, menu entries, startup entries, the administrator 
 
 ## Privacy
 
-RustTM collects nothing about you. The only internet requests come from the Dynamic Island:
-- lyrics from [lrclib.net](https://lrclib.net)
-- weather from [open-meteo.com](https://open-meteo.com)
-- your approximate city from ipapi.co / ipwho.is, only if you haven't typed a city
+RustTM collects nothing about you. These are its only internet requests, and all of them can be turned off:
+
+| What | Where | When |
+|---|---|---|
+| Lyrics | [lrclib.net](https://lrclib.net) | A song plays and lyrics are on |
+| Weather | [open-meteo.com](https://open-meteo.com) | Weather is on |
+| Your approximate city | ipapi.co, ipwho.is | Weather is on and you haven't typed a city |
+| Updates | github.com | You turned automatic updates on, or press **Check now** |
 
 Settings and usage history stay on your PC in `%APPDATA%\RustTM`.
 
@@ -131,6 +158,15 @@ Double-click **`build.bat`**. It produces:
 
 Optional: with the **Windows 11 SDK** installed, build.bat also builds the Windows 11 first-level right-click menu entry. It signs it with a certificate it creates on your PC (`target\signing\`, never committed).
 
+### Tests
+
+```
+cargo test --bin rusttm
+cargo test --bin rusttm selftest -- --ignored --test-threads=1 --nocapture
+```
+
+The second line does the real thing on your PC, with throwaway files and processes: file locations, locked files, process actions, power plans, startup entries, temp cleanup, graphics memory, and a download of the latest release to check the updater.
+
 ## Project layout
 
 ```
@@ -140,8 +176,9 @@ src/
   gaming.rs       Gaming Mode
   settings.rs     settings.toml
   setup.rs        install / uninstall steps used by the installer
-  companion/      Dynamic Island, mini monitor and tray icon (CPU-drawn, no GPU use)
-  sys/            Windows-specific code (processes, services, startup, elevation, ...)
+  selftest.rs     tests that do the real thing on a PC
+  companion/      dock, Start menu, Dynamic Island, mini monitor, menus and tray icon
+  sys/            Windows-specific code (processes, services, startup, updates, Windows key, ...)
   ui/             the app's pages
 installer/        RustTM-Setup.exe
 shellext/         Windows 11 right-click menu (IExplorerCommand)

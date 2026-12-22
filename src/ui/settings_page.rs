@@ -345,6 +345,62 @@ fn admin_card(app: &mut RustTm, ui: &mut Ui) {
     }
 }
 
+/// Returns true when the setting changed.
+fn updates_card(app: &mut RustTm, ui: &mut Ui) -> bool {
+    use crate::sys::update::{self, State};
+    let ctx = ui.ctx().clone();
+    let changed = toggle_row_tip(
+        ui,
+        "Update RustTM automatically",
+        "Off unless you turn it on. Looks on GitHub once a day.",
+        "RustTM asks github.com once a day whether there is a new version, downloads its installer, checks that it is \
+         exactly the file GitHub lists, and installs it the next time you open RustTM. Your settings stay. Windows may \
+         ask for permission, like when you install it by hand. While this is off, RustTM never contacts GitHub by itself.",
+        &mut app.settings.auto_update,
+    );
+    sep(ui);
+    let st = update::state();
+    let desc = match &st {
+        State::Idle => "Check whether there is a newer one.".to_string(),
+        State::Checking => "Asking GitHub…".into(),
+        State::Newest => "This is the newest version.".into(),
+        State::Available(r) => format!("Version {} is available.", r.version),
+        State::Downloading(v, p) => format!("Downloading version {v}… {:.0} %", p * 100.0),
+        State::Ready(v) => format!("Version {v} is ready. RustTM closes, updates and opens again."),
+        State::Failed(e) => e.clone(),
+    };
+    row(ui, &format!("Version {}", update::CURRENT), &desc, |ui| match &st {
+        State::Checking | State::Downloading(..) => {
+            ui.spinner();
+        }
+        State::Available(_) => {
+            if ui.button(util::itext(util::ic::REFRESH, "Update now")).on_hover_text("Download it, check it and install it.").clicked() {
+                update::fetch(&ctx);
+            }
+        }
+        State::Ready(_) => {
+            if ui.button(util::itext(util::ic::REFRESH, "Install now")).clicked() {
+                // Put back what Gaming Mode changed before closing.
+                app.gaming.deactivate();
+                app.settings.save();
+                if update::install() {
+                    std::process::exit(0);
+                }
+                app.toast("The update couldn't be started. Download it from the releases page.", true);
+            }
+        }
+        _ => {
+            if ui.button(util::itext(util::ic::REFRESH, "Check now")).on_hover_text("Asks GitHub once, now.").clicked() {
+                update::check(&ctx);
+            }
+            if matches!(st, State::Failed(_)) && ui.button(util::itext(util::ic::WORLD, "Releases page")).clicked() {
+                winutil::open_url(update::RELEASES);
+            }
+        }
+    });
+    changed
+}
+
 static TM_BUSY: AtomicBool = AtomicBool::new(false);
 static TM_STATUS: Mutex<Option<(Instant, taskmgr_hook::Status)>> = Mutex::new(None);
 
@@ -382,7 +438,7 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
     ui.horizontal(|ui| util::page_title(ui, "Settings", "Everything here is saved automatically to %APPDATA%\\RustTM\\settings.toml. Hover any option to see what it does."));
     ui.label(RichText::new("Changes are saved automatically.").small().weak());
     ui.add_space(4.0);
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
         // Keep a right margin so cards don't touch the window edge.
         ui.set_max_width((ui.available_width() - 18.0).min(1000.0));
         let mut theme_changed = false;
@@ -681,6 +737,9 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
             "Makes Windows open RustTM wherever it would open Task Manager. Fully reversible.",
             |ui| taskmgr_card(app, ui),
         );
+
+        // ---------- Updates ----------
+        card_tip(ui, "Updates", "New versions come from RustTM's own page on GitHub.", |ui| changed |= updates_card(app, ui));
 
         // ---------- Permissions ----------
         card_tip(ui, "Permissions", "Windows protects system processes and services. Managing them needs administrator rights.", |ui| {

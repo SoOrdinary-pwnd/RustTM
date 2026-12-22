@@ -77,6 +77,8 @@ struct App {
     step: String,
     progress: f32,
     warnings: Vec<String>,
+    /// Started by RustTM's own updater: no questions, and RustTM opens again afterwards.
+    auto: bool,
 }
 
 impl App {
@@ -93,7 +95,7 @@ impl App {
         let logo = cc.egui_ctx.load_texture("logo", img, egui::TextureOptions::LINEAR);
         let existing = install::detect();
         let opts = install::default_options(&existing);
-        Self {
+        let mut app = Self {
             screen: Screen::Welcome,
             opts,
             existing,
@@ -103,7 +105,14 @@ impl App {
             step: String::new(),
             progress: 0.0,
             warnings: Vec::new(),
+            auto: false,
+        };
+        // Only over an existing RustTM, with the choices made back then.
+        if app.existing.installed && payload::has_app() && std::env::args().any(|a| a == "--update") {
+            app.auto = true;
+            app.start(&cc.egui_ctx);
         }
+        app
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -417,7 +426,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ui.add_space(6.0);
-            if primary(ui, "Launch RustTM", true).clicked() {
+            // A problem stays on screen until it was read.
+            let go = std::mem::take(&mut self.auto) && self.warnings.is_empty();
+            if primary(ui, "Launch RustTM", true).clicked() || go {
                 let mut cmd = std::process::Command::new(exe);
                 if let Some(dir) = exe.parent() {
                     cmd.current_dir(dir);

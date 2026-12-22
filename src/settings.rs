@@ -242,6 +242,8 @@ pub struct Settings {
     /// Start elevated through the `\RustTM\RustTM (Administrator)` scheduled task (no UAC
     /// prompt each time). Only honoured while that task exists.
     pub always_admin: bool,
+    /// Look for a new version on GitHub once a day and install it. Only the user turns this on.
+    pub auto_update: bool,
     pub gaming: GamingSettings,
     /// Settings-file layout version (1 = Windows 11 type ramp, 14 pt body text).
     /// Missing in older files, so it reads as 0 there (field default, not `Settings::default`).
@@ -269,6 +271,7 @@ impl Default for Settings {
             start_page: "processes".into(),
             overload_alerts: true,
             always_admin: false,
+            auto_update: false,
             gaming: GamingSettings::default(),
             version: 1,
         }

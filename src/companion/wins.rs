@@ -282,6 +282,19 @@ pub fn matches(target: &str, resolved: Option<&(PathBuf, String)>, key: &str) ->
     if exe == key {
         return true;
     }
+    // Discord, GitHub Desktop …: a small starter, or the version that was new when the shortcut
+    // was made, stands for the program in the newest app-<version> folder next to it.
+    let home = |p: &str| {
+        let (dir, name) = p.rsplit_once('\\')?;
+        let versioned = dir.rsplit_once('\\').filter(|(_, d)| d.starts_with("app-"));
+        Some((versioned.map_or(dir, |(d, _)| d).to_string(), name.to_string(), versioned.is_some()))
+    };
+    if let (Some((d1, n1, _)), Some((d2, n2, true))) = (home(&exe), home(key))
+        && d1 == d2
+        && (n1 == n2 || (n1 == "update.exe" && !args.to_lowercase().contains(".exe")))
+    {
+        return true;
+    }
     // Discord, Slack …: the shortcut starts an updater that starts the program, which sits in
     // a folder next to it and is named in the arguments.
     let (Some(dir), Some(name)) = (Path::new(&exe).parent(), Path::new(key).file_name()) else { return false };
@@ -368,6 +381,11 @@ mod tests {
         assert!(matches(r"C:\pins\Chrome.lnk", r(r"C:\G\chrome.exe", "").as_ref(), r"c:\g\chrome.exe"));
         let d = r(r"C:\L\Discord\Update.exe", "--processStart Discord.exe");
         assert!(matches(r"C:\pins\Discord.lnk", d.as_ref(), r"c:\l\discord\app-1.0.9\discord.exe"));
+        assert!(matches(r"shell:AppsFolder\com.squirrel.Discord.Discord", r(r"C:\L\Discord\Update.exe", "").as_ref(), r"c:\l\discord\app-1.0.9\discord.exe"));
+        for start in [r"C:\L\Discord\Discord.exe", r"C:\L\Discord\app-1.0.8\Discord.exe"] {
+            assert!(matches(r"C:\pins\Discord.lnk", r(start, "").as_ref(), r"c:\l\discord\app-1.0.9\discord.exe"));
+            assert!(!matches(r"C:\pins\Discord.lnk", r(start, "").as_ref(), r"c:\l\other\app-1.0.9\discord.exe"));
+        }
         assert!(!matches(r"C:\pins\Discord.lnk", d.as_ref(), r"c:\evil\discord.exe"));
         assert!(!matches(r"C:\pins\Discord.lnk", d.as_ref(), r"c:\l\discord\app-1.0.9\other.exe"));
     }

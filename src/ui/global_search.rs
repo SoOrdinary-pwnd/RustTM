@@ -66,6 +66,8 @@ const SETTINGS: &[(&str, &str, Page)] = &[
     ("Stats overlay while gaming", "fps cpu gpu overlay", Page::Settings),
     ("Gaming Mode hotkey", "shortcut key", Page::Settings),
     (settings_page::TASKMGR_CARD, "ctrl shift esc taskbar replace default", Page::Settings),
+    ("Updates", "new version github upgrade automatic", Page::Settings),
+    ("Update RustTM automatically", "new version github upgrade", Page::Settings),
     ("Permissions", "administrator admin elevated", Page::Settings),
     ("Always open as administrator (Recommended)", "admin elevated uac", Page::Settings),
     ("About", "version licence", Page::Settings),

@@ -163,6 +163,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
     let mut disks = Disks::new_with_refreshed_list().ok();
     let mut nets = Networks::new_with_refreshed_list().ok();
     let mut gpus = Gpus::new_with_refreshed_list().ok();
+    let mut gpu_mem = crate::sys::gpumem::GpuMem::new(true);
     let users = Users::new_with_refreshed_list().ok();
     let nvidia = Nvidia::new();
     let mut recorder = Recorder::new(shared.history.clone());
@@ -207,8 +208,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
                 // No command lines: they're big and only the Properties dialog shows one
                 // (it reads it on demand, see `command_line`).
                 .with_user(UpdateKind::OnlyIfNotSet)
-                .with_gpu_usage()
-                .with_gpu_memory(),
+                .with_gpu_usage(),
         );
         if let Some(d) = disks.as_mut() {
             d.refresh(true);
@@ -219,6 +219,9 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
         if let Some(g) = gpus.as_mut() {
             g.refresh(true);
         }
+
+        let gpu_names: Vec<String> = gpus.iter().flat_map(|gs| gs.iter()).map(|g| g.model().unwrap_or("").to_string()).collect();
+        let (gpu_used, gpu_pids) = gpu_mem.as_mut().map(|m| m.read(&gpu_names)).unwrap_or_default();
 
         let windows = winutil::app_windows();
         let ncpu = sys.cpus().len().max(1) as f32;
@@ -295,7 +298,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
                 disk_read_bps: (du.read_bytes as f64 / dt) as u64,
                 disk_write_bps: (du.written_bytes as f64 / dt) as u64,
                 gpu: p.gpu_usage(),
-                gpu_mem: p.gpu_memory(),
+                gpu_mem: gpu_pids.get(&pid).copied(),
                 user,
                 start_time: p.start_time(),
                 kind,
@@ -418,12 +421,13 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
             .as_ref()
             .map(|gs| {
                 gs.iter()
-                    .filter(|g| {
+                    .enumerate()
+                    .filter(|(_, g)| {
                         // Hide Microsoft Basic Render Driver / virtual adapters.
                         let m = g.model().unwrap_or("").to_lowercase();
                         !m.contains("basic render") && !m.contains("remote display")
                     })
-                    .map(|g| {
+                    .map(|(i, g)| {
                         let model = g.model().unwrap_or("GPU").to_string();
                         let sensors = nv.iter().find(|s| {
                             let a = s.name.to_lowercase();
@@ -435,7 +439,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
                             vendor: g.vendor().unwrap_or("").to_string(),
                             usage: g.usage().or(sensors.and_then(|s| s.usage.map(|u| u as f32))),
                             vram_total: g.total_memory(),
-                            vram_used: g.used_memory(),
+                            vram_used: gpu_used.get(i).copied().flatten(),
                             temp_c: sensors.and_then(|s| s.temp_c),
                             power_w: sensors.and_then(|s| s.power_w),
                             clock_mhz: sensors.and_then(|s| s.clock_mhz),

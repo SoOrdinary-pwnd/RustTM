@@ -372,7 +372,7 @@ pub fn ui(ui: &mut Ui) {
             ui,
             "City",
             "Leave empty to detect it from your internet connection.",
-            "Type a city (e.g. \"Abu Dhabi\") and press Enter. When empty, the approximate location of your internet connection is looked up once per start (ipapi.co / ipwho.is); if that fails, Abu Dhabi is used.",
+            "Type a city (e.g. \"London\") and press Enter. When empty, the approximate location of your internet connection is looked up once per start (ipapi.co / ipwho.is).",
             |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut c.city_edit).hint_text("Automatic").desired_width(170.0));
                 if r.lost_focus() && c.city_edit.trim() != c.cfg.city {
@@ -535,7 +535,10 @@ fn dock(ui: &mut Ui, d: &mut config::DockCfg) {
             }
         });
         check(ui, "Hide the dock automatically", "Slides away until you touch the bottom of the screen.", "Off: the dock stays, and maximised windows end above it. Windows then rearranges the desktop icons to fit; it puts them back when you turn this on again or turn the dock off.", &mut d.auto_hide);
-        check(ui, "RustTM's Start menu", "Pinned and recent apps, search, your account and power.", "Opens from the dock's Start button. The Windows key still opens Windows' own Start menu. Recent apps come from the list Windows keeps; nothing leaves this PC.", &mut d.own_start);
+        check(ui, "RustTM's Start menu", "Pinned and recent apps, search, your account and power.", "Opens from the dock's Start button. Windows' own Start menu stays one right-click on the button away. Recent apps come from the list Windows keeps; nothing leaves this PC.", &mut d.own_start);
+        ui.add_enabled_ui(d.own_start, |ui| {
+            check(ui, "The Windows key opens it", "Win with another key works as always.", "Only a tap of the Windows key on its own is taken over. In full-screen games and videos it stays Windows' own.", &mut d.win_key);
+        });
         check(ui, "Magnify icons", "Icons grow under the pointer.", "The icons next to the pointer swell a little, so small ones are easier to hit.", &mut d.magnify);
         check(ui, "Genie animation", "Windows pour out of their icon and back into it.", "Plays when you open, restore or minimise a window from the dock. It uses the graphics card for that half second only, and stays off when animations are turned off in Windows.", &mut d.genie);
         row_text(ui, "Show in the dock", "", "Everything here can also be removed by right-clicking it in the dock.");

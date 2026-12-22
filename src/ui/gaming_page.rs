@@ -333,7 +333,7 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
     );
     ui.add_space(4.0);
 
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("gaming").auto_shrink([false, false]).show(ui, |ui| {
         // Keep a right margin so cards don't touch the window edge.
         ui.set_max_width((ui.available_width() - 18.0).min(1100.0));
         status_card(app, ui, &s);
@@ -829,6 +829,11 @@ fn chips(ui: &mut Ui, id: &str, list: &mut Vec<String>, new: &mut String, hint: 
         }
         for (i, item) in list.iter().enumerate() {
             let v = ui.visuals().clone();
+            // A frame doesn't wrap to the next line by itself.
+            let text = ui.painter().layout_no_wrap(item.clone(), egui::TextStyle::Body.resolve(ui.style()), Color32::WHITE).size().x;
+            if i > 0 && ui.available_size_before_wrap().x < text + 60.0 {
+                ui.end_row();
+            }
             Frame::new()
                 .fill(v.widgets.inactive.weak_bg_fill)
                 .stroke(v.widgets.inactive.bg_stroke)

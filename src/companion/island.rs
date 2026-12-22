@@ -1516,7 +1516,7 @@ fn draw_stats(p: &Painter, mut x: f32, cy: f32, s: &Stats) -> f32 {
     x - 16.0
 }
 
-/// Weather icon, temperature and "Clear · Abu Dhabi", right-aligned to `x1` (or left at `x0`).
+/// Weather icon, temperature and "Clear · London", right-aligned to `x1` (or left at `x0`).
 /// Drops the city, then the condition, when there isn't room.
 fn draw_weather_line(p: &Painter, x0: f32, x1: f32, cy: f32, wx: &Weather, f: bool, right: bool) {
     let (s, label) = sky(wx.code);

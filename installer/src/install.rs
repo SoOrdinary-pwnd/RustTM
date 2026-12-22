@@ -234,6 +234,11 @@ pub fn run(opts: Options, existing: Existing, hwnd: isize, tx: Sender<Progress>)
     } else if existing.always_admin {
         admin_jobs.push("admin-task-off");
     }
+    // An open window that runs as administrator (from Program Files) would go on showing the
+    // old version.
+    if !admin_jobs.is_empty() {
+        admin_jobs.insert(0, "close-app");
+    }
     let mut admin_ok = false;
     if !admin_jobs.is_empty() {
         step("Waiting for administrator permission…", 0.50);

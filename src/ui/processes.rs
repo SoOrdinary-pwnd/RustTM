@@ -1258,6 +1258,13 @@ fn table(app: &mut RustTm, ui: &mut Ui, s: &Snapshot) {
                         }
                         let sus = matches!(&sel, Sel::Pid(p) if app.procs.suspended.contains(p));
                         resp.context_menu(|ui| {
+                            util::menu_style(ui);
+                            let (p, sub) = match r {
+                                Row::Group { main, count, .. } => (&s.procs[*main], format!("{count} processes")),
+                                Row::Proc { idx, .. } => (&s.procs[*idx], format!("PID {}", s.procs[*idx].pid)),
+                                Row::Section { .. } => return,
+                            };
+                            util::menu_head(ui, &p.display, &sub, |ui| app.icons.show(ui, p.exe.as_deref(), 22.0));
                             if let Some(a) = context_menu(ui, &sel, sus) {
                                 ctx_action = Some((sel.clone(), a));
                                 ui.close();
@@ -1361,19 +1368,17 @@ pub enum Action {
 }
 
 fn menu_item(ui: &mut Ui, icon: &str, text: &str, tip: &str) -> bool {
-    let label = if icon.is_empty() { format!("      {text}") } else { util::itext(icon, text) };
-    ui.button(label).on_hover_text(tip).clicked()
+    util::menu_item(ui, true, icon, text, matches!(icon, ic::CLOSE | ic::TREE), tip)
 }
 
 fn context_menu(ui: &mut Ui, sel: &Sel, suspended: bool) -> Option<Action> {
-    ui.set_min_width(210.0);
     let mut a = None;
     let group = matches!(sel, Sel::Group(..));
     if menu_item(ui, ic::CLOSE, if group { "End task (all processes)" } else { "End task" }, END_TASK_TIP) {
         a = Some(Action::End);
     }
     if !group {
-        if menu_item(ui, "", "End process tree", END_TREE_TIP) {
+        if menu_item(ui, ic::TREE, "End process tree", END_TREE_TIP) {
             a = Some(Action::EndTree);
         }
         if suspended {
@@ -1387,11 +1392,12 @@ fn context_menu(ui: &mut Ui, sel: &Sel, suspended: bool) -> Option<Action> {
     if menu_item(ui, ic::LEAF, "Efficiency mode on", EFFICIENCY_TIP) {
         a = Some(Action::Efficiency(true));
     }
-    if menu_item(ui, "", "Efficiency mode off", "Back to normal: normal priority and full-speed cores.") {
+    if menu_item(ui, ic::SPEED, "Efficiency mode off", "Back to normal: normal priority and full-speed cores.") {
         a = Some(Action::Efficiency(false));
     }
     if !group {
-        ui.menu_button(util::itext(ic::UP, "Set priority"), |ui| {
+        ui.menu_button(util::menu_text(ui, ic::UP, "Set priority", false), |ui| {
+            ui.spacing_mut().button_padding = vec2(10.0, 6.0);
             for p in Priority::ALL {
                 if ui.button(p.label()).on_hover_text(priority_tip(p)).clicked() {
                     a = Some(Action::Priority(p));
@@ -1400,7 +1406,7 @@ fn context_menu(ui: &mut Ui, sel: &Sel, suspended: bool) -> Option<Action> {
         })
         .response
         .on_hover_text("CPU priority: who gets the processor first when it's busy.");
-        if menu_item(ui, "", "Set affinity…", AFFINITY_TIP) {
+        if menu_item(ui, ic::CHIP, "Set affinity…", AFFINITY_TIP) {
             a = Some(Action::Affinity);
         }
     }
@@ -1625,6 +1631,8 @@ pub fn dialogs(app: &mut RustTm, ctx: &egui::Context) {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Which processors may this process run on?");
@@ -1680,7 +1688,7 @@ pub fn dialogs(app: &mut RustTm, ctx: &egui::Context) {
             }
             open = false;
         }
-        if !open {
+        if !open || util::esc_closes(ctx) {
             app.procs.affinity = None;
         }
     }
@@ -1697,7 +1705,15 @@ pub fn dialogs(app: &mut RustTm, ctx: &egui::Context) {
         let cmd = app.procs.props_cmd.as_ref().and_then(|c| c.1.clone());
         let icons = &mut app.icons;
         let suspended = app.procs.suspended.contains(&pid);
-        egui::Window::new(title).open(&mut open).resizable(true).default_width(540.0).show(ctx, |ui| {
+        let win = egui::Window::new(title)
+            .id(egui::Id::unique("proc_properties"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(540.0)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center());
+        win.show(ctx, |ui| {
             let Some(p) = p else {
                 ui.label("This process has exited.");
                 return;
@@ -1758,7 +1774,7 @@ pub fn dialogs(app: &mut RustTm, ctx: &egui::Context) {
                 }
             });
         });
-        if !open {
+        if !open || util::esc_closes(ctx) {
             app.procs.properties = None;
             app.procs.props_cmd = None;
         }

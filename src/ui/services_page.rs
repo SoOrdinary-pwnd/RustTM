@@ -451,22 +451,26 @@ fn text_cell(ui: &mut Ui, t: impl Into<egui::WidgetText>) {
 }
 
 fn context_menu(ui: &mut Ui, s: &ServiceInfo, st: SvcState, act: &mut Option<Act>) {
-    ui.set_min_width(190.0);
+    util::menu_style(ui);
+    let glyph = |ui: &mut Ui| {
+        ui.label(RichText::new(ic::SERVICES).family(util::icons()).size(20.0).color(ui.visuals().hyperlink_color));
+    };
+    util::menu_head(ui, &display_name(s), &s.name, glyph);
     let busy = st.is_pending();
-    if ui.add_enabled(!st.is_active() && !busy, egui::Button::new(util::itext(ic::PLAY, "Start"))).on_hover_text(START_TIP).clicked() {
+    if util::menu_item(ui, !st.is_active() && !busy, ic::PLAY, "Start", false, START_TIP) {
         *act = Some(Act::Ctl(s.name.clone(), Ctl::Start));
         ui.close();
     }
-    if ui.add_enabled(st.is_active() && !busy, egui::Button::new(util::itext(ic::STOP, "Stop"))).on_hover_text(STOP_TIP).clicked() {
+    if util::menu_item(ui, st.is_active() && !busy, ic::STOP, "Stop", true, STOP_TIP) {
         *act = Some(Act::Ctl(s.name.clone(), Ctl::Stop));
         ui.close();
     }
-    if ui.add_enabled(st == SvcState::Running, egui::Button::new(util::itext(ic::REFRESH, "Restart"))).on_hover_text(RESTART_TIP).clicked() {
+    if util::menu_item(ui, st == SvcState::Running, ic::REFRESH, "Restart", false, RESTART_TIP) {
         *act = Some(Act::Ctl(s.name.clone(), Ctl::Restart));
         ui.close();
     }
     ui.separator();
-    ui.menu_button("Startup type", |ui| {
+    ui.menu_button(util::menu_text(ui, ic::STARTUP, "Startup type", false), |ui| {
         for t in StartType::CHOICES {
             if ui.radio(s.start_type == t, t.label()).on_hover_text(start_tip(t)).clicked() {
                 *act = Some(Act::SetStart(s.name.clone(), t));
@@ -475,19 +479,19 @@ fn context_menu(ui: &mut Ui, s: &ServiceInfo, st: SvcState, act: &mut Option<Act
         }
     });
     ui.separator();
-    if ui.button(util::itext(ic::LIST, "Properties")).on_hover_text("Everything about this service: path, account, dependencies, startup type.").clicked() {
+    if util::menu_item(ui, true, ic::LIST, "Properties", false, "Everything about this service: path, account, dependencies, startup type.") {
         *act = Some(Act::Details(s.name.clone()));
         ui.close();
     }
-    if ui.button(util::itext(ic::OPEN, "Open Services")).on_hover_text("Open Windows' own Services console (services.msc).").clicked() {
+    if util::menu_item(ui, true, ic::OPEN, "Open Services", false, "Open Windows' own Services console (services.msc).") {
         *act = Some(Act::OpenServices);
         ui.close();
     }
-    if ui.button(util::itext(ic::WORLD, "Search online")).on_hover_text("Search the web for what this service does.").clicked() {
+    if util::menu_item(ui, true, ic::WORLD, "Search online", false, "Search the web for what this service does.") {
         *act = Some(Act::Search(format!("{} {} service", s.name, s.display)));
         ui.close();
     }
-    if ui.button(util::itext(ic::COPY, "Copy name")).on_hover_text("Copy the service's short name (used by sc.exe and PowerShell).").clicked() {
+    if util::menu_item(ui, true, ic::COPY, "Copy name", false, "Copy the service's short name (used by sc.exe and PowerShell).") {
         *act = Some(Act::Copy(s.name.clone()));
         ui.close();
     }
@@ -886,7 +890,7 @@ fn details_window(app: &mut RustTm, ctx: &egui::Context, act: &mut Option<Act>) 
                 }
             });
         });
-    if !open {
+    if !open || util::esc_closes(ctx) {
         app.services.details = None;
     }
 }

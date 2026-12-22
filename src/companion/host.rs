@@ -30,15 +30,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DestroyMenu, DispatchMessageW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE,
-    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_SYSCHAR, WM_SYSCOMMAND, SC_KEYMENU, HICON, HMENU, HTCLIENT, IDC_ARROW, IDC_HAND,
-    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW, LoadImageW, MA_NOACTIVATE, MENU_ITEM_FLAGS,
-    MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
+    CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
+    DestroyIcon, DispatchMessageW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE,
+    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_SYSCHAR, WM_SYSCOMMAND, SC_KEYMENU, HICON, HTCLIENT, IDC_ARROW, IDC_HAND,
+    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW, LoadImageW, MA_NOACTIVATE, 
+    MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
     PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, RegisterWindowMessageW,
-    SM_CXICON, SM_CXSMICON, SPI_SETWORKAREA, SetCursor, SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL,
+    SM_CXICON, SM_CXSMICON, SPI_SETWORKAREA, SetCursor, SetForegroundWindow, 
+    TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, 
     WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
     WS_POPUP, WindowFromPoint,
 };
@@ -48,6 +48,10 @@ use super::anim::Spring;
 use super::config::{self, Config, MiniCorner};
 use super::dock::{self, Ask, Dock};
 use super::dock_ui::Hit;
+use super::dock_ui::Icon;
+use super::glyphs::G;
+use super::menu::{self, Place};
+use super::menu_ui::{Head, Menu};
 use super::hub::{ClipKind, FoundKind, Page};
 use super::hub_host::{Hub, Next, Snap};
 use super::island::{self, IslandUi};
@@ -589,6 +593,17 @@ impl App {
         }
     }
 
+    /// No name above the dock's icons (drawn right away) while a menu is open.
+    fn quiet_dock(&mut self, on: bool) {
+        let h24 = self.cfg.clock_24h.unwrap_or(self.h24_windows);
+        let Some(d) = self.dock.as_mut() else { return };
+        d.quiet(on);
+        if on {
+            let (asks, _) = d.tick(Instant::now(), Instant::now, &self.cfg, h24, local_clock(), &self.icons, &self.icon_tx);
+            self.pending.extend(asks.into_iter().map(Op::Dock));
+        }
+    }
+
     /// Close the island with its little exit; it is destroyed when that has played.
     fn leave_island(&mut self) {
         match self.island.as_mut() {
@@ -959,7 +974,7 @@ impl App {
             let next = self.pacer.next_vblank(now) + Duration::from_micros(300);
             iw.s.request(next);
         } else if let Some(wk) = out.wake {
-            iw.s.request(now + Duration::from_secs_f64(wk.max(0.0)));
+            iw.s.request(super::surface::after(wk));
         }
         if let Some(t) = snap.note_until.filter(|_| out.expanded) {
             iw.s.request(t);
@@ -1549,7 +1564,8 @@ impl App {
             self.tray_tip(&tip);
         }
         // Keep above other topmost windows (some games / players re-assert topmost).
-        if self.topmost_at.elapsed() >= Duration::from_secs(5) {
+        // Not over an open menu.
+        if self.topmost_at.elapsed() >= Duration::from_secs(5) && !menu::open() {
             self.topmost_at = Instant::now();
             if let Some(iw) = &self.island
                 && iw.s.shown
@@ -1649,6 +1665,7 @@ impl App {
                 return Vec::new();
             }
             Cmd::Exit => return vec![Op::Quit],
+            Cmd::Start => return vec![Op::Dock(Ask::WinKey)],
         }
         self.cfg.save();
         self.apply_config();
@@ -1887,33 +1904,8 @@ const ID_HIDE_PART: usize = 49;
 const ID_AUTO_HIDE: usize = 50;
 const ID_PIN_DOCK: usize = 51;
 const ID_WIN_START: usize = 52;
+const ID_FOLDER: usize = 53;
 const ID_WINDOW: usize = 100; // + index
-
-fn add(menu: HMENU, id: usize, text: &str, checked: bool) {
-    let flags = MF_STRING | if checked { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
-    let t = windows::core::HSTRING::from(text);
-    unsafe {
-        let _ = AppendMenuW(menu, flags, id, &t);
-    }
-}
-
-fn separator(menu: HMENU) {
-    unsafe {
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    }
-}
-
-fn track(menu: HMENU, host: HWND) -> usize {
-    let mut p = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut p);
-        let _ = SetForegroundWindow(host);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, None, host, None);
-        let _ = PostMessageW(Some(host), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-        cmd.0.max(0) as usize
-    }
-}
 
 /// Time stamp of the main app's settings.toml (theme changes).
 fn settings_mtime() -> Option<std::time::SystemTime> {
@@ -1941,21 +1933,19 @@ fn run_ops(ops: Vec<Op>) {
             Op::Hub(next) => run_hub(next),
             Op::Dock(a) => run_dock(a),
             Op::TrayMenu => {
-                let Some((host, island, mini)) = with_app(|a| (a.host, a.cfg.island, a.cfg.mini)) else { continue };
-                let Ok(menu) = (unsafe { CreatePopupMenu() }) else { continue };
-                add(menu, ID_OPEN, "Open RustTM", false);
-                unsafe {
-                    let _ = SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
-                }
-                separator(menu);
-                add(menu, ID_ISLAND, "Dynamic Island", island);
-                add(menu, ID_RESET, "Reset island position", false);
-                add(menu, ID_MINI, "Mini monitor", mini);
-                add(menu, ID_DOCK, "Dock (instead of the taskbar)", with_app(|a| a.cfg.dock.on).unwrap_or(false));
-                separator(menu);
-                add(menu, ID_STARTUP, "Start with Windows", config::start_with_windows());
-                add(menu, ID_EXIT, "Exit background", false);
-                let cmd = track(menu, host);
+                let Some((island, mini)) = with_app(|a| (a.cfg.island, a.cfg.mini)) else { continue };
+                let mut menu = Menu::default();
+                menu.head = Some(Head { icon: Icon::RustTm, title: "RustTM".into(), sub: "Running in the background".into() });
+                menu.item(ID_OPEN, G::Window, "Open RustTM");
+                menu.rule();
+                menu.switch(ID_ISLAND, G::Home, "Dynamic Island", island);
+                menu.switch(ID_MINI, G::Tasks, "Mini monitor", mini);
+                menu.switch(ID_DOCK, G::Sliders, "Dock instead of the taskbar", with_app(|a| a.cfg.dock.on).unwrap_or(false));
+                menu.item(ID_RESET, G::Refresh, "Reset island position");
+                menu.rule();
+                menu.switch(ID_STARTUP, G::Bolt, "Start with Windows", config::start_with_windows());
+                menu.danger(ID_EXIT, G::Close, "Exit background");
+                let cmd = menu::track(menu, Place::Pointer);
                 let ops = match cmd {
                     ID_OPEN => {
                         launch::open_rusttm();
@@ -1975,16 +1965,15 @@ fn run_ops(ops: Vec<Op>) {
                 run_ops(ops);
             }
             Op::IslandMenu => {
-                let Some(host) = with_app(|a| a.host) else { continue };
-                let Ok(menu) = (unsafe { CreatePopupMenu() }) else { continue };
-                add(menu, ID_ADD_APP, "Add an app…", false);
-                add(menu, ID_RESET, "Reset position (top centre)", false);
-                add(menu, ID_SETTINGS, "Island settings…", false);
-                separator(menu);
+                let mut menu = Menu::default();
+                menu.item(ID_ADD_APP, G::Plus, "Add an app…");
+                menu.item(ID_RESET, G::Refresh, "Reset position (top centre)");
+                menu.item(ID_SETTINGS, G::Gear, "Island settings…");
+                menu.rule();
                 let dock = with_app(|a| a.cfg.dock.on).unwrap_or(false);
-                add(menu, ID_DOCK, "Dock (instead of the taskbar)", dock);
-                add(menu, ID_ISLAND, "Hide the Dynamic Island", false);
-                let cmd = track(menu, host);
+                menu.switch(ID_DOCK, G::Sliders, "Dock instead of the taskbar", dock);
+                menu.danger(ID_ISLAND, G::Close, "Hide the Dynamic Island");
+                let cmd = menu::track(menu, Place::Pointer);
                 let ops = match cmd {
                     ID_ADD_APP => {
                         with_app(|a| a.add_shortcut());
@@ -2003,15 +1992,14 @@ fn run_ops(ops: Vec<Op>) {
                 run_ops(ops);
             }
             Op::TileMenu(i) => {
-                let Some((host, name)) = with_app(|a| (a.host, a.cfg.shortcuts.get(i).map(|s| s.name.clone()))) else { continue };
-                let Some(name) = name else { continue };
-                let Ok(menu) = (unsafe { CreatePopupMenu() }) else { continue };
-                add(menu, ID_TILE_OPEN, &format!("Open {name}"), false);
-                add(menu, ID_TILE_REMOVE, "Remove from the island", false);
-                separator(menu);
-                add(menu, ID_ADD_APP, "Add an app…", false);
-                add(menu, ID_SETTINGS, "Island settings…", false);
-                let cmd = track(menu, host);
+                let Some(name) = with_app(|a| a.cfg.shortcuts.get(i).map(|s| s.name.clone())).flatten() else { continue };
+                let mut menu = Menu::default();
+                menu.item(ID_TILE_OPEN, G::Window, &format!("Open {name}"));
+                menu.item(ID_ADD_APP, G::Plus, "Add an app…");
+                menu.item(ID_SETTINGS, G::Gear, "Island settings…");
+                menu.rule();
+                menu.danger(ID_TILE_REMOVE, G::Close, "Remove from the island");
+                let cmd = menu::track(menu, Place::Pointer);
                 match cmd {
                     ID_TILE_OPEN => {
                         with_app(|a| {
@@ -2032,26 +2020,23 @@ fn run_ops(ops: Vec<Op>) {
                 with_app(|a| a.collapse_island());
             }
             Op::MiniMenu => {
-                let Some((host, corner, island)) = with_app(|a| (a.host, a.cfg.mini_corner, a.cfg.island)) else {
+                let Some((corner, island)) = with_app(|a| (a.cfg.mini_corner, a.cfg.island)) else {
                     continue;
                 };
-                let Ok(menu) = (unsafe { CreatePopupMenu() }) else { continue };
-                add(menu, ID_OPEN, "Open RustTM", false);
-                separator(menu);
+                let mut menu = Menu::default();
+                menu.item(ID_OPEN, G::Window, "Open RustTM");
+                menu.rule();
                 let corners = [MiniCorner::TopLeft, MiniCorner::TopRight, MiniCorner::BottomLeft, MiniCorner::BottomRight];
                 for (i, c) in corners.iter().enumerate() {
-                    add(menu, ID_CORNER + i, c.label(), *c == corner);
+                    menu.tick(ID_CORNER + i, c.label(), *c == corner);
                 }
                 if corner == MiniCorner::Custom {
-                    unsafe {
-                        let t = windows::core::HSTRING::from("Custom position (drag to move)");
-                        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED | MF_CHECKED, 0, &t);
-                    }
+                    menu.note("Custom position (drag to move)", true);
                 }
-                separator(menu);
-                add(menu, ID_ISLAND, "Dynamic Island", island);
-                add(menu, ID_HIDE_MINI, "Hide mini monitor", false);
-                let cmd = track(menu, host);
+                menu.rule();
+                menu.switch(ID_ISLAND, G::Home, "Dynamic Island", island);
+                menu.danger(ID_HIDE_MINI, G::Close, "Hide mini monitor");
+                let cmd = menu::track(menu, Place::Pointer);
                 let ops = match cmd {
                     ID_OPEN => {
                         launch::open_rusttm();
@@ -2075,7 +2060,7 @@ fn run_ops(ops: Vec<Op>) {
 }
 
 /// Give one of our windows the keyboard, remembering who had it.
-fn take_focus(hwnd: HWND) -> bool {
+pub fn take_focus(hwnd: HWND) -> bool {
     unsafe {
         let front = GetForegroundWindow();
         if front != hwnd {
@@ -2092,6 +2077,17 @@ fn take_focus(hwnd: HWND) -> bool {
         }
         let _ = SetFocus(Some(hwnd));
         GetForegroundWindow() == hwnd
+    }
+}
+
+/// The keyboard returns to the window that had it before [`take_focus`].
+pub fn give_focus_back() {
+    if let Some(prev) = with_app(|a| std::mem::take(&mut a.prev_focus)) {
+        unsafe {
+            if IsWindow(Some(prev)).as_bool() {
+                let _ = SetForegroundWindow(prev);
+            }
+        }
     }
 }
 
@@ -2168,6 +2164,14 @@ fn run_dock(ask: Ask) {
                 OleUninitialize();
             });
         }
+        Ask::WinKey => {
+            let Some(open) = with_app(|a| a.dock.as_mut().map(|d| d.toggle_start())).flatten() else { return };
+            if open {
+                return run_dock(Ask::FocusList);
+            }
+            // Closed again: back to the app from before.
+            give_focus_back();
+        }
         Ask::Menu(hit) => dock_menu(hit),
         Ask::StartItem(id) => start_item_menu(id),
         Ask::Power(p) => power::run(p),
@@ -2183,16 +2187,18 @@ fn run_dock(ask: Ask) {
 
 /// Right-click on an app in the Start menu.
 fn start_item_menu(id: u64) {
-    let Some((host, Some((app, pinned)))) = with_app(|a| (a.host, a.dock.as_ref().and_then(|d| d.start_app(id)))) else { return };
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
+    let Some(Some((app, pinned))) = with_app(|a| a.dock.as_ref().and_then(|d| d.start_app(id))) else { return };
+    let mut menu = Menu::default();
     let in_dock = with_app(|a| a.cfg.dock.pins.iter().flatten().any(|p| p.target == app.target)).unwrap_or(false);
-    add(menu, ID_NEW, "Open", false);
-    separator(menu);
-    add(menu, ID_PIN, if pinned { "Unpin from Start" } else { "Pin to Start" }, false);
+    menu.head = Some(Head { icon: Icon::Generic, title: app.name.clone(), sub: String::new() });
+    let picture = with_app(|a| a.dock.as_ref().and_then(|d| d.picture(&app.target, &a.icons))).flatten();
+    menu.item(ID_NEW, G::Window, "Open");
+    menu.rule();
+    menu.item(ID_PIN, G::Pin, if pinned { "Unpin from Start" } else { "Pin to Start" });
     if !in_dock {
-        add(menu, ID_PIN_DOCK, "Pin to the dock", false);
+        menu.item(ID_PIN_DOCK, G::Plus, "Pin to the dock");
     }
-    match track(menu, host) {
+    match menu::track_with(menu, Place::Pointer, picture) {
         ID_NEW => {
             expect_window();
             apps::launch(&app.target, "");
@@ -2225,6 +2231,17 @@ fn start_item_menu(id: u64) {
     }
 }
 
+/// The file behind something in the dock. `None` for Store apps, links and RustTM's own entries.
+pub fn file_of(target: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(target);
+    if target.starts_with("shell:") {
+        return apps::program_of(target).map(|p| p.0).filter(|p| p.is_file());
+    }
+    // A shortcut leads to the program; one that can't be followed shows itself.
+    let real = target.to_lowercase().ends_with(".lnk").then(|| crate::sys::fileinfo::resolve_shortcut(&p)).flatten().map(|r| r.0).filter(|p| p.is_file());
+    real.or_else(|| (p.is_absolute() && p.exists()).then_some(p))
+}
+
 fn dock_menu(hit: Option<Hit>) {
     let Some((host, app)) = with_app(|a| {
         let app = match hit {
@@ -2235,11 +2252,11 @@ fn dock_menu(hit: Option<Hit>) {
     }) else {
         return;
     };
-    let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
+    let mut menu = Menu::default();
+    let mut picture = None;
     let short = |t: &str| {
         let s: String = t.chars().take(48).collect();
-        // "&" would underline the next letter.
-        (if s.len() < t.len() { format!("{s}…") } else { s }).replace('&', "&&")
+        if s.len() < t.len() { format!("{s}…") } else { s }
     };
     // Parts that can be taken off the dock right here.
     let part = match hit {
@@ -2253,46 +2270,70 @@ fn dock_menu(hit: Option<Hit>) {
         _ => None,
     };
     if let Some((_, i)) = &app {
-        for (n, (_, t)) in i.windows.iter().take(20).enumerate() {
-            add(menu, ID_WINDOW + n, &short(t), false);
+        let n = i.windows.len();
+        let icon = match i.target.as_str() {
+            config::RUSTTM_TARGET => Icon::RustTm,
+            config::CLAUDE_TARGET => Icon::Claude,
+            t if apps::is_url(t) => Icon::Web,
+            _ => Icon::Generic,
+        };
+        let sub = match n {
+            0 if i.pin.is_some() => "Not running".to_string(),
+            0 => String::new(),
+            1 => "1 window".into(),
+            n => format!("{n} windows"),
+        };
+        menu.head = Some(Head { icon, title: i.name.clone(), sub });
+        picture = with_app(|a| a.dock.as_ref().and_then(|d| d.picture(&i.target, &a.icons))).flatten();
+        // A single window that only says the app's name again adds nothing.
+        let plain = matches!(i.windows.as_slice(), [(_, t)] if *t == i.name);
+        for (n, (_, t)) in i.windows.iter().take(if plain { 0 } else { 10 }).enumerate() {
+            menu.item(ID_WINDOW + n, G::Window, &short(t));
         }
         if !i.windows.is_empty() {
-            separator(menu);
+            menu.rule();
         }
-        add(menu, ID_NEW, &if i.windows.is_empty() { format!("Open {}", short(&i.name)) } else { "Open a new window".into() }, false);
-        separator(menu);
-        add(menu, ID_PIN, if i.pin.is_some() { "Unpin from the dock" } else { "Pin to the dock" }, false);
+        menu.item(ID_NEW, G::Plus, if i.windows.is_empty() { "Open" } else { "Open a new window" });
+        if file_of(&i.target).is_some() {
+            menu.item(ID_FOLDER, G::Folder, "Open file location");
+        }
+        menu.rule();
+        menu.item(ID_PIN, G::Pin, if i.pin.is_some() { "Remove from the dock" } else { "Keep in the dock" });
         if let Some(n) = i.pin {
             if n > 0 {
-                add(menu, ID_LEFT, "Move left", false);
+                menu.item(ID_LEFT, G::Left, "Move left");
             }
             if n + 1 < i.pins {
-                add(menu, ID_RIGHT, "Move right", false);
+                menu.item(ID_RIGHT, G::Right, "Move right");
             }
         }
         if !i.windows.is_empty() {
-            separator(menu);
-            add(menu, ID_CLOSE, if i.windows.len() > 1 { "Close all windows" } else { "Close window" }, false);
+            menu.rule();
+            menu.danger(ID_CLOSE, G::Close, if i.windows.len() > 1 { "Close all windows" } else { "Close window" });
         }
     } else {
         if hit == Some(Hit::Start) {
-            add(menu, ID_WIN_START, "Open the Windows Start menu", false);
+            menu.item(ID_WIN_START, G::Window, "Open the Windows Start menu");
         }
         if hit == Some(Hit::Clock) {
-            add(menu, ID_NOTIFY, "Windows notifications", false);
+            menu.item(ID_NOTIFY, G::Calendar, "Windows notifications");
         }
         if let Some(t) = part {
-            add(menu, ID_HIDE_PART, t, false);
-            separator(menu);
+            menu.item(ID_HIDE_PART, G::Minus, t);
+            menu.rule();
         }
-        add(menu, ID_OPEN, "Open RustTM", false);
-        add(menu, ID_AUTO_HIDE, "Hide automatically", with_app(|a| a.cfg.dock.auto_hide).unwrap_or(false));
-        add(menu, ID_DOCK_BAR, "Show the Windows taskbar for a moment", false);
-        add(menu, ID_DOCK_SETTINGS, "Dock settings…", false);
-        separator(menu);
-        add(menu, ID_DOCK, "Turn off the dock", false);
+        menu.item(ID_OPEN, G::Tasks, "Open RustTM");
+        menu.switch(ID_AUTO_HIDE, G::Sliders, "Hide automatically", with_app(|a| a.cfg.dock.auto_hide).unwrap_or(false));
+        menu.item(ID_DOCK_BAR, G::Up, "Show the Windows taskbar for a moment");
+        menu.item(ID_DOCK_SETTINGS, G::Gear, "Dock settings…");
+        menu.rule();
+        menu.danger(ID_DOCK, G::Close, "Turn off the dock");
     }
-    let cmd = track(menu, host);
+    let (x, y) = with_app(|a| a.dock.as_ref().map(|d| d.menu_place(hit))).flatten().unwrap_or_else(cursor);
+    // Everything stands still while the menu is open, so the dock is drawn once more first.
+    with_app(|a| a.quiet_dock(true));
+    let cmd = menu::track_with(menu, Place::On(x, y), picture);
+    with_app(|a| a.quiet_dock(false));
     if let Some((k, i)) = app {
         match cmd {
             ID_NEW => {
@@ -2318,6 +2359,12 @@ fn dock_menu(hit: Option<Hit>) {
                         }
                     })
                 });
+            }
+            ID_FOLDER => {
+                if let Some(f) = file_of(&i.target) {
+                    launch::allow_foreground();
+                    crate::sys::winutil::open_file_location(&f);
+                }
             }
             ID_LEFT | ID_RIGHT => {
                 with_app(|a| {
@@ -2504,6 +2551,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             });
             return LRESULT(0);
         }
+        dock::WM_WINKEY => {
+            run_ops(vec![Op::Dock(Ask::WinKey)]);
+            return LRESULT(0);
+        }
         dock::WM_DRAG => {
             with_app(|a| {
                 if a.dock.as_mut().is_some_and(|d| d.dragged(wp.0, lp.0 as i32)) {
@@ -2604,6 +2655,17 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 }
 
 unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if menu::owns(hwnd) {
+        match msg {
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_KEYDOWN | WM_KILLFOCUS => {
+                menu::message(msg, wp, lp);
+                return LRESULT(0);
+            }
+            WM_CLOSE | WM_SYSCHAR | WM_CHAR | WM_CAPTURECHANGED | WM_DPICHANGED => return LRESULT(0),
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
+    }
     match msg {
         // Clicking the island / mini monitor never takes focus from the app you're using.
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),

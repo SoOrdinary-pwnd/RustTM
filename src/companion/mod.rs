@@ -30,6 +30,8 @@ pub mod launch;
 mod look;
 mod lyrics;
 mod media;
+mod menu;
+mod menu_ui;
 mod mini;
 mod net;
 mod pacer;
@@ -70,5 +72,18 @@ pub fn settings_ui(ui: &mut egui::Ui) {
 pub fn autostart() {
     if config::Config::load().background {
         crate::sys::companion::start();
+    }
+}
+
+/// What the dock needs from Windows: the installed apps, their icons and programs.
+#[cfg(test)]
+pub fn selftest() {
+    let l = apps::installed_apps();
+    let icons = l.iter().filter(|a| apps::icon(&a.target, 48).is_some()).count();
+    let programs: Vec<_> = l.iter().filter_map(|a| apps::program_of(&a.target)).collect();
+    println!("apps: {}, with an icon: {icons}, with a program: {}", l.len(), programs.len());
+    assert!(l.len() > 20 && icons * 10 >= l.len() * 9 && programs.len() > 5);
+    for p in wins::taskbar_pins() {
+        println!("taskbar pin: {} (file {:?})", p.name, host::file_of(&p.target).is_some());
     }
 }

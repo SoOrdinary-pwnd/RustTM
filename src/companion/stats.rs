@@ -27,6 +27,7 @@ fn wall() -> Duration {
 fn run(shared: Arc<Shared>, notify: impl Fn()) {
     let Ok(mut sys) = System::new() else { return };
     let mut gpus = Gpus::new_with_refreshed_list().ok();
+    let mut gpu_mem = crate::sys::gpumem::GpuMem::new(false);
     let nvidia = Nvidia::new();
     let mut disks = Disks::new_with_refreshed_list().ok();
     let mut nets = Networks::new_with_refreshed_list().ok();
@@ -64,7 +65,7 @@ fn run(shared: Arc<Shared>, notify: impl Fn()) {
                     gpu = Some(gpu.map_or(u, |v: f32| v.max(u)));
                 }
                 if vram_total.is_none() {
-                    vram_used = x.used_memory();
+                    vram_used = gpu_mem.as_mut().and_then(|m| m.read(&[x.model().unwrap_or("").to_string()]).0[0]);
                     vram_total = x.total_memory();
                 }
             }

@@ -121,6 +121,11 @@ impl Drop for Dib {
     }
 }
 
+/// This many seconds from now; "never" (infinite, or not a number) is a day.
+pub fn after(secs: f64) -> Instant {
+    Instant::now() + Duration::from_secs_f64(if secs.is_finite() { secs.clamp(0.005, 86400.0) } else { 86400.0 })
+}
+
 pub struct Surface {
     pub hwnd: HWND,
     pub ctx: egui::Context,

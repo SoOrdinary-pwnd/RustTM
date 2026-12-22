@@ -17,6 +17,8 @@ mod ui;
 const TITLE: &str = "RustTM";
 
 mod crashlog;
+#[cfg(test)]
+mod selftest;
 
 fn main() -> eframe::Result {
     crashlog::install("RustTM");
@@ -50,6 +52,11 @@ fn main() -> eframe::Result {
     let Some(_guard) = sys::instance::acquire(TITLE, std::env::args().any(|a| a == "--elevated")) else {
         return Ok(());
     };
+    // A new version was downloaded (only with automatic updates on): install it before opening.
+    // Not at sign-in, where nobody asked for RustTM.
+    if settings::Settings::load().auto_update && !sys::launch_args::start_minimized() && sys::update::install() {
+        return Ok(());
+    }
     if sys::taskbar::hidden() && !sys::companion::is_running() {
         sys::taskbar::restore();
     }

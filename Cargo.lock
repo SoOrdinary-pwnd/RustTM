@@ -2898,7 +2898,7 @@ dependencies = [
 
 [[package]]
 name = "rusttm"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2921,14 +2921,14 @@ dependencies = [
 
 [[package]]
 name = "rusttm-pack"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "miniz_oxide 0.8.9",
 ]
 
 [[package]]
 name = "rusttm-setup"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2941,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "rusttm-shellext"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "embed-resource",
  "windows",

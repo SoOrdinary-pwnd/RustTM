@@ -272,31 +272,35 @@ fn kind_tip(kind: &str) -> &'static str {
 }
 
 fn context_menu(ui: &mut Ui, it: &StartupItem, act: &mut Option<Act>) {
-    ui.set_min_width(190.0);
+    util::menu_style(ui);
+    let glyph = |ui: &mut Ui| {
+        ui.label(RichText::new(ic::STARTUP).family(util::icons()).size(20.0).color(ui.visuals().hyperlink_color));
+    };
+    util::menu_head(ui, &it.display, if it.enabled { "Starts when you sign in" } else { "Turned off" }, glyph);
     let key = it.key();
-    if ui.button(if it.enabled { "Disable" } else { "Enable" }).on_hover_text(TOGGLE_TIP).clicked() {
+    if util::menu_item(ui, true, if it.enabled { ic::STOP } else { ic::CHECK }, if it.enabled { "Disable" } else { "Enable" }, it.enabled, TOGGLE_TIP) {
         *act = Some(Act::Toggle(key.clone()));
         ui.close();
     }
     ui.separator();
-    if ui.button(util::itext(ic::FOLDER, "Open file location")).on_hover_text(LOCATION_TIP).clicked() {
+    if util::menu_item(ui, true, ic::FOLDER, "Open file location", false, LOCATION_TIP) {
         *act = Some(Act::OpenLocation(key.clone()));
         ui.close();
     }
-    if ui.button(util::itext(ic::WORLD, "Search online")).on_hover_text("Search the web for what this startup app is.").clicked() {
+    if util::menu_item(ui, true, ic::WORLD, "Search online", false, "Search the web for what this startup app is.") {
         *act = Some(Act::Search(key.clone()));
         ui.close();
     }
-    if ui.button(util::itext(ic::LIST, "Properties")).on_hover_text(PROPS_TIP).clicked() {
+    if util::menu_item(ui, true, ic::LIST, "Properties", false, PROPS_TIP) {
         *act = Some(Act::Properties(key.clone()));
         ui.close();
     }
     ui.separator();
-    if ui.button("Details").on_hover_text("Where this entry is stored, its full command line and publisher.").clicked() {
+    if util::menu_item(ui, true, ic::INFO, "Details", false, "Where this entry is stored, its full command line and publisher.") {
         *act = Some(Act::Details(key.clone()));
         ui.close();
     }
-    if ui.button(util::itext(ic::COPY, "Copy command")).on_hover_text("Copy the command line this entry runs.").clicked() {
+    if util::menu_item(ui, true, ic::COPY, "Copy command", false, "Copy the command line this entry runs.") {
         *act = Some(Act::Copy(it.command.clone()));
         ui.close();
     }
@@ -685,7 +689,7 @@ fn details_window(app: &mut RustTm, ctx: &egui::Context, act: &mut Option<Act>) 
                 }
             });
         });
-    if !open {
+    if !open || util::esc_closes(ctx) {
         app.startup.details = None;
     }
 }

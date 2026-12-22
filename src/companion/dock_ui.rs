@@ -159,6 +159,8 @@ pub struct DockUi {
     press: Option<Hit>,
     tip: Option<(Hit, f64)>,
     tip_a: Spring,
+    /// A menu is open: no name above the icon, it would cover the menu.
+    pub quiet: bool,
     last: Option<f64>,
     was_moving: bool,
     ready: bool,
@@ -593,6 +595,10 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
             }
         }
     }
+    if st.quiet {
+        st.tip = None;
+        st.tip_a.snap(0.0);
+    }
     let due = st.tip.map_or(f64::INFINITY, |t| t.1 + 0.32);
     let want = hover.is_some() && v.drop.is_none() && now >= due && v.open.is_none() && !held;
     st.tip_a.target = f32::from(u8::from(want));
@@ -613,7 +619,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
         };
         tip(&p, full, *r, bar.min.y, name, st.tip_a.value, ppp);
     }
-    if hover.is_some() && now < due {
+    if hover.is_some() && now < due && due.is_finite() {
         out.wake = Some(due - now);
     }
     if clock.is_some() {
@@ -648,14 +654,14 @@ fn start_mark(p: &Painter, c: Pos2, s: f32) {
 }
 
 /// The accent, moved towards the text colour as far as needed to be seen on the glass.
-fn bright_accent() -> Color32 {
+pub fn bright_accent() -> Color32 {
     let (a, f) = (accent(), fg());
     let lum = |c: Color32| (c.r() as f32 * 0.3 + c.g() as f32 * 0.59 + c.b() as f32 * 0.11) / 255.0;
     let gap = (lum(a) - lum(f)).abs();
     a.lerp_to_gamma(f, ((gap - 0.35) / gap.max(0.01)).clamp(0.0, 1.0))
 }
 
-fn app_icon(p: &Painter, r: Rect, icon: Icon, big: bool) {
+pub fn app_icon(p: &Painter, r: Rect, icon: Icon, big: bool) {
     match icon {
         Icon::Image(small, large) => {
             let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));

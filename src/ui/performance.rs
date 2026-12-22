@@ -433,6 +433,7 @@ fn gpu(app: &mut RustTm, ui: &mut Ui, s: &Snapshot, i: usize) {
     let glide = app.hist.glide();
     let half = (ui.available_width() - 12.0) / 2.0;
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
         ui.vertical(|ui| {
             ui.set_width(half);
             let vram = match (g.vram_used, g.vram_total) {

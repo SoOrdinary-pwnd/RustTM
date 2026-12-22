@@ -184,6 +184,8 @@ pub struct RustTm {
     pub tx: Sender<Msg>,
     rx: Receiver<Msg>,
     pub is_admin: bool,
+    /// Hears the Windows key while a window of an administrator is in front.
+    _win_key: Option<crate::sys::winkey::WinKey>,
     applied_theme: Option<(ThemeChoice, bool, bool)>,
     theme_check: Instant,
     ctx: egui::Context,
@@ -253,6 +255,7 @@ impl RustTm {
             tx,
             rx,
             is_admin: winutil::is_admin(),
+            _win_key: winutil::is_admin().then(crate::sys::winkey::for_admin_windows).flatten(),
             applied_theme: None,
             theme_check: Instant::now(),
             ctx: cc.egui_ctx.clone(),
@@ -558,6 +561,9 @@ impl eframe::App for RustTm {
     /// Runs before every frame and also while the window is minimized / hidden (then once per
     /// new data sample): data, Gaming Mode, settings and the hotkey keep working without drawing.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(v) = crate::sys::update::tick(ctx, self.settings.auto_update) {
+            self.toast(format!("RustTM {v} is ready. It is installed the next time you open RustTM (or now, in Settings → Updates)."), false);
+        }
         // Minimised: nothing of the window is needed until it comes back.
         let away = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if away && !std::mem::replace(&mut self.was_away, away) {

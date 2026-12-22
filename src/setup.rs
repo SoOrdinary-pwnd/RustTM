@@ -178,6 +178,10 @@ fn setup_admin(jobs: &str) -> i32 {
     let mut code = 0;
     for (job, _) in parse_opts(jobs) {
         match job.as_str() {
+            // A RustTM that runs as administrator: the installer itself may not close it.
+            "close-app" => unsafe {
+                let _ = EnumWindows(Some(close_main_windows), LPARAM(0));
+            },
             "trust-cert" => {
                 if cert.as_deref().is_none_or(|c| shell::trust_cert(c).is_err()) {
                     code |= ADMIN_TRUST_FAILED;
@@ -364,8 +368,10 @@ fn process_image(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// Also the copy an update moved aside ("rusttm.exe.old-123" and the like).
 fn is_rusttm_exe(p: &Path) -> bool {
-    p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("rusttm.exe"))
+    let n = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    n == "rusttm.exe" || n.starts_with("rusttm.old-") || n.starts_with("rusttm.exe.old-")
 }
 
 unsafe extern "system" fn close_main_windows(hwnd: HWND, _: LPARAM) -> BOOL {

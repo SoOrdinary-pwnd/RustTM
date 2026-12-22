@@ -5,6 +5,7 @@
 //! `tick()` runs every frame (also from other pages if the window calls it) so drag-and-drop,
 //! jump list `--page` requests and Explorer's "What's locking this?" work from anywhere.
 
+use super::util::ic;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -381,7 +382,7 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
         ui.heading("Tools");
         ui.label(RichText::new("Unlock files and folders, clean temp files, and make RustTM part of Windows.").weak());
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("tools").auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width((ui.available_width() - 18.0).min(1000.0));
             card(ui, "File & folder unlocker", |ui| unlocker(app, st, ui));
             card(ui, "Temporary files", |ui| temp_card(app, st, ui));
@@ -416,7 +417,7 @@ fn unlocker(app: &mut RustTm, st: &mut State, ui: &mut Ui) {
         );
         let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let scan = ui
-            .add_enabled(!busy_scan && !st.path.trim().is_empty(), egui::Button::new("🔍 Check"))
+            .add_enabled(!busy_scan && !st.path.trim().is_empty(), egui::Button::new(util::itext(ic::SEARCH, "Check")))
             .on_hover_text("List every app that has this file or folder (or anything inside it) open.");
         if (enter || scan.clicked())
             && let Some(p) = launch_args::clean_path(&st.path)
@@ -512,7 +513,7 @@ fn unlocker(app: &mut RustTm, st: &mut State, ui: &mut Ui) {
             };
             ui.label(RichText::new(text).small().weak());
             if ui
-                .button("🛡 Retry as administrator")
+                .button(util::itext(ic::SHIELD, "Retry as administrator"))
                 .on_hover_text(
                     "Closes this window and reopens RustTM as administrator (Windows asks first), \
                      on this page with the same file or folder checked.",
@@ -709,7 +710,7 @@ fn temp_card(app: &mut RustTm, st: &mut State, ui: &mut Ui) {
     sep(ui);
     temp_row(app, st, ui, Which::Windows);
     ui.add_space(2.0);
-    if ui.small_button("↻ Refresh sizes").on_hover_text("Measure both folders again.").clicked() {
+    if ui.button(util::itext(ic::REFRESH, "Refresh sizes")).on_hover_text("Measure both folders again.").clicked() {
         measure_temp(st, &ctx, Which::User);
         measure_temp(st, &ctx, Which::Windows);
     }
@@ -743,7 +744,7 @@ fn temp_row(app: &mut RustTm, st: &mut State, ui: &mut Ui, which: Which) {
             ui.label(RichText::new("Cleaning…").weak());
             return;
         }
-        let label = if which == Which::Windows && !app.is_admin { "🛡 Clean up…" } else { "Clean up…" };
+        let label = if which == Which::Windows && !app.is_admin { util::itext(ic::SHIELD, "Clean up…") } else { "Clean up…".to_string() };
         clean = ui
             .button(label)
             .on_hover_text(if which == Which::Windows && !app.is_admin {
@@ -889,7 +890,7 @@ fn integration_card(app: &mut RustTm, st: &mut State, ui: &mut Ui) {
     }
     ui.horizontal(|ui| {
         let hint = st.explorer_restart_hint;
-        let label = if hint { RichText::new("↻ Restart Explorer now").strong() } else { RichText::new("↻ Restart Explorer") };
+        let label = if hint { RichText::new(util::itext(ic::REFRESH, "Restart Explorer now")).strong() } else { RichText::new(util::itext(ic::REFRESH, "Restart Explorer")) };
         if ui
             .add_enabled(!st.restarting_explorer, egui::Button::new(label))
             .on_hover_text(

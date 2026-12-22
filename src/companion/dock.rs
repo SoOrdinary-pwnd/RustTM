@@ -38,6 +38,7 @@ use super::tasks::{self, TaskCmd};
 use super::wins::{self, Known, Win};
 use super::{apps, index};
 use crate::sys::taskbar;
+use crate::sys::winkey::{self, WinKey};
 
 pub type Icons = Arc<Mutex<HashMap<String, Option<Arc<(usize, usize, Vec<u8>)>>>>>;
 
@@ -59,6 +60,8 @@ pub enum Ask {
     Pin,
     /// Choose a file for the dock.
     Browse,
+    /// The Windows key.
+    WinKey,
     /// Right-click menu of a button (or of the dock itself).
     Menu(Option<Hit>),
 }
@@ -166,6 +169,7 @@ pub struct Dock {
     peek: Option<Instant>,
     pub leaving: bool,
     presses: Option<Presses>,
+    win_key: Option<WinKey>,
     /// Icons were shown that nothing needs any more.
     pub prune: bool,
     battery: Option<Battery>,
@@ -178,6 +182,8 @@ pub const WM_PRESS: u32 = WM_APP + 21;
 pub const WM_APPEARED: u32 = WM_APP + 22;
 /// Files over the dock: see [`super::drop`].
 pub const WM_DRAG: u32 = WM_APP + 23;
+/// The Windows key was tapped.
+pub const WM_WINKEY: u32 = WM_APP + 24;
 
 fn battery() -> Option<Battery> {
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -199,7 +205,7 @@ pub fn win_key(host: HWND, with: Option<u16>) {
     let key = |vk: u16, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
-            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() },
+            ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwExtraInfo: crate::sys::winkey::OURS, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() },
         },
     };
     let mut v = vec![key(VK_LWIN.0, false)];
@@ -306,6 +312,7 @@ impl Dock {
             peek: None,
             leaving: false,
             presses: None,
+            win_key: None,
             prune: false,
             battery: battery(),
             topmost_at: Instant::now(),
@@ -319,6 +326,7 @@ impl Dock {
         d.refresh();
         d.s.show();
         d.edge();
+        d.listen();
         Some(d)
     }
 
@@ -345,7 +353,25 @@ impl Dock {
         if self.list.as_ref().is_some_and(|l| l.adding) {
             self.fill_list();
         }
+        self.listen();
         self.wake();
+    }
+
+    /// The Windows key is ours while the dock is there and nothing covers the whole screen.
+    fn listen(&mut self) {
+        let on = self.cfg.own_start && self.cfg.win_key && !self.fullscreen && !self.leaving;
+        if on == self.win_key.is_some() {
+            return;
+        }
+        let host = self.host.0 as isize;
+        self.win_key = on
+            .then(|| {
+                WinKey::start(|| true, move || unsafe {
+                    let _ = PostMessageW(Some(HWND(host as *mut _)), WM_WINKEY, WPARAM(0), LPARAM(0));
+                })
+            })
+            .flatten();
+        winkey::announce(self.host, self.win_key.is_some());
     }
 
     // ---------------- room on the screen ----------------
@@ -832,7 +858,7 @@ impl Dock {
         if out.animating || stopped {
             self.s.request(next());
         } else if let Some(w) = out.wake.filter(|_| !out.hidden) {
-            self.s.request(Instant::now() + Duration::from_secs_f64(w.max(0.005)));
+            self.s.request(super::surface::after(w));
         }
         if out.over {
             self.poll_at.get_or_insert(Instant::now() + Duration::from_millis(120));
@@ -1084,14 +1110,29 @@ impl Dock {
 
     // ---------------- RustTM's Start menu ----------------
 
+    /// The Windows key: open the menu, or close it. `true` = it is open now and needs the keyboard.
+    pub fn toggle_start(&mut self) -> bool {
+        self.close_list();
+        if self.start.as_ref().is_some_and(|s| s.shown) {
+            self.close_start();
+            return false;
+        }
+        self.start_at = Instant::now();
+        self.open_start();
+        self.wake();
+        self.start.is_some()
+    }
+
     fn open_start(&mut self) {
         self.start = None;
         let k = self.s.scale;
         let (w, h) = ((start_ui::W * k).round() as i32, (start_ui::H * k).round() as i32);
         // Above the middle of the dock, or as close to it as a small screen allows.
-        let c = self.s.pos.0 + (self.out.bar.center().x * k) as i32;
+        let c = (self.screen.left + self.screen.right) / 2;
         let x = (c - w / 2).clamp(self.screen.left, (self.screen.right - w).max(self.screen.left));
-        let y = self.s.pos.1 + ((self.out.bar.min.y - 8.0) * k) as i32 - h;
+        // The dock may be hidden at the moment: where its bar is once it is out.
+        let bar = if self.out.bar.is_positive() { self.out.bar.height() } else { dock_ui::bar_h(self.size()) };
+        let y = self.s.pos.1 + self.s.size.1 - ((dock_ui::GAP + bar + 8.0) * k) as i32 - h;
         let Some(mut s) = Surface::new(super::host::SURFACE_CLASS, w!("RustTM Start"), (x, y), vec2(start_ui::W, start_ui::H), k) else { return };
         s.min_gap = self.s.min_gap;
         s.show();
@@ -1234,7 +1275,7 @@ impl Dock {
         if out.animating || got {
             s.s.request(next());
         } else if let Some(w) = out.wake {
-            s.s.request(Instant::now() + Duration::from_secs_f64(w.max(0.005)));
+            s.s.request(super::surface::after(w));
         }
         match out.click {
             Some(start_ui::Hit::App(id)) => self.start_open(id),
@@ -1418,7 +1459,7 @@ impl Dock {
         if out.animating {
             l.s.request(next());
         } else if let Some(w) = out.wake {
-            l.s.request(Instant::now() + Duration::from_secs_f64(w.max(0.005)));
+            l.s.request(super::surface::after(w));
         }
         if let Some(h) = out.click {
             self.list_click(h);
@@ -1589,7 +1630,7 @@ impl Dock {
             } else if Instant::now() >= t {
                 self.end_peek();
             }
-        } else if self.topmost_at.elapsed() >= Duration::from_secs(5) && self.s.shown {
+        } else if self.topmost_at.elapsed() >= Duration::from_secs(5) && self.s.shown && !super::menu::open() {
             self.topmost_at = Instant::now();
             self.s.topmost();
             if let Some(g) = &self.glass {
@@ -1607,6 +1648,7 @@ impl Dock {
                 self.close_list();
                 self.close_start();
             }
+            self.listen();
             self.edge();
             self.wake();
         }
@@ -1727,6 +1769,28 @@ impl Dock {
 
     // ---------------- right-click menu ----------------
 
+    /// While a menu is open: no name above the icon.
+    pub fn quiet(&mut self, on: bool) {
+        self.ui.quiet = on;
+        self.wake();
+    }
+
+    /// Where a menu for this part of the dock stands: above its icon.
+    pub fn menu_place(&self, hit: Option<Hit>) -> (i32, i32) {
+        let k = self.s.scale;
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let r = hit.and_then(|h| self.out.hits.iter().find(|x| x.0 == h)).map(|x| x.1);
+        let x = r.map_or(p.x, |r| self.s.pos.0 + (r.center().x * k) as i32);
+        let top = r.map_or(self.out.bar.min.y, |r| r.min.y.min(self.out.bar.min.y));
+        (x, self.s.pos.1 + ((top - 9.0) * k) as i32)
+    }
+
+    /// The icon of an app in the dock (as pixels, when it has a picture).
+    pub fn picture(&self, target: &str, icons: &Icons) -> Option<Arc<(usize, usize, Vec<u8>)>> {
+        icons.lock().ok()?.get(target).cloned().flatten()
+    }
+
     /// Name, target, windows and pin position of an app in the dock.
     pub fn app(&self, key: u64) -> Option<AppInfo> {
         let g = self.groups().into_iter().find(|g| g.0 == key)?;
@@ -1736,6 +1800,7 @@ impl Dock {
 
     pub fn begin_leave(&mut self) {
         self.leaving = true;
+        self.listen();
         self.close_list();
         self.close_start();
         self.edge();
@@ -1989,6 +2054,8 @@ fn windows_dir() -> String {
 impl Drop for Dock {
     fn drop(&mut self) {
         self.landings.clear();
+        self.leaving = true;
+        self.listen();
         self.keeper = None;
         self.release_room();
         taskbar::restore();

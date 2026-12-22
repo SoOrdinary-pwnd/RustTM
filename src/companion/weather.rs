@@ -1,7 +1,7 @@
 //! Current weather from Open-Meteo (free, no key), refreshed every 15 minutes.
 //! Location: the city from the settings (geocoded by Open-Meteo), or — when empty — the
-//! approximate location of the internet connection (ipapi.co, then ipwho.is), falling back
-//! to Abu Dhabi.
+//! approximate location of the internet connection (ipapi.co, then ipwho.is). No weather is
+//! shown while neither is known.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -21,8 +21,6 @@ struct Place {
     lon: f64,
     name: String,
 }
-
-const FALLBACK: (f64, f64, &str) = (24.4539, 54.3773, "Abu Dhabi");
 
 pub fn spawn(shared: Arc<Shared>, city: Arc<Mutex<String>>, notify: impl Fn() + Send + 'static) -> Sender<WeatherCmd> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -78,22 +76,24 @@ fn run(shared: Arc<Shared>, city: Arc<Mutex<String>>, notify: impl Fn(), rx: Rec
             let p = if want.is_empty() { ip_location() } else { geocode(&want) };
             place = p.map(|p| (want.clone(), p));
         }
-        let p = place.as_ref().map(|(_, p)| p.clone()).unwrap_or(Place {
-            lat: FALLBACK.0,
-            lon: FALLBACK.1,
-            name: FALLBACK.2.into(),
-        });
-        let ok = match forecast(&p) {
-            Some(w) => {
+        let ok = match place.as_ref().map(|(_, p)| forecast(p)) {
+            Some(Some(w)) => {
                 if let Ok(mut s) = shared.weather.lock() {
                     *s = Some(w);
                 }
                 notify();
                 true
             }
-            None => false,
+            Some(None) => false,
+            // A city that doesn't exist: better nothing than the weather of the one before.
+            None => {
+                if shared.weather.lock().is_ok_and(|mut s| s.take().is_some()) {
+                    notify();
+                }
+                false
+            }
         };
-        let wait = if ok && place.is_some() { Duration::from_secs(15 * 60) } else { Duration::from_secs(120) };
+        let wait = if ok { Duration::from_secs(15 * 60) } else { Duration::from_secs(120) };
         match rx.recv_timeout(wait) {
             Ok(WeatherCmd::Reload) => {
                 while rx.try_recv().is_ok() {}
