@@ -95,6 +95,14 @@ pub struct Config {
     pub island_monitor: String,
     /// Where the island sits on each monitor it has been on.
     pub island_spots: Vec<IslandSpot>,
+    /// Remember what is copied (the island's Clipboard tab).
+    pub clipboard_history: bool,
+    /// Shortcut that opens search: `alt`, `ctrl` or `win+alt` (each with Space), or `off`.
+    pub search_key: String,
+    /// Today's date in the closed island.
+    pub show_date: bool,
+    /// Dates as MM/DD/YYYY instead of DD/MM/YYYY.
+    pub month_first: bool,
 }
 
 impl Default for Config {
@@ -123,6 +131,10 @@ impl Default for Config {
             lyric_lines: 4,
             island_monitor: String::new(),
             island_spots: Vec::new(),
+            clipboard_history: true,
+            search_key: "alt".into(),
+            show_date: true,
+            month_first: false,
         }
     }
 }

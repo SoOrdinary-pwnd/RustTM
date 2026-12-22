@@ -174,6 +174,9 @@ fn tick_inner(app: &mut RustTm, st: &mut State, ctx: &egui::Context) {
             Request::Page(name) => {
                 if let Some(p) = launch_args::page_from_name(&name) {
                     app.page = p;
+                    if name == "island" {
+                        super::settings_page::jump_to(ctx, super::settings_page::ISLAND_CARD);
+                    }
                 }
             }
             Request::Locks(path) => {
@@ -797,6 +800,7 @@ fn integration_card(app: &mut RustTm, st: &mut State, ui: &mut Ui) {
         |ui| {
             if ui.button("Set up in Settings").on_hover_text("Turn it on or off in Settings.").clicked() {
                 app.page = Page::Settings;
+                super::settings_page::jump_to(ui.ctx(), super::settings_page::TASKMGR_CARD);
             }
             status_chip(ui, tm_text, tm_color);
         },

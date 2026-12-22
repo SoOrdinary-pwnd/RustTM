@@ -196,7 +196,8 @@ pub fn capsule(p: &Painter, rect: Rect, color: Color32) {
 /// Circle as a polygon (anti-aliased, no pixel snapping).
 pub fn circle(p: &Painter, c: Pos2, r: f32, color: Color32) {
     let ppp = p.pixels_per_point();
-    let n = ((r * ppp) as usize).clamp(12, 64);
+    // One point per ~¾ pixel of outline: small knobs are as round as big ones.
+    let n = ((std::f32::consts::TAU * r * ppp / 0.75) as usize).clamp(32, 160);
     let pts: Vec<Pos2> = (0..n)
         .map(|i| {
             let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;

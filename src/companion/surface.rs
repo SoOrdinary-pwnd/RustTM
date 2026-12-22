@@ -134,6 +134,11 @@ pub struct Surface {
     pub size: (i32, i32),
     /// What Windows currently shows.
     presented: Option<((i32, i32), (i32, i32))>,
+    /// Opacity of the whole window (appearing / leaving), and as last presented.
+    pub alpha: u8,
+    presented_alpha: u8,
+    /// Vertical offset while appearing / leaving (physical pixels).
+    pub nudge: i32,
     events: Vec<Event>,
     start: Instant,
     /// When the next frame is wanted (`None` = nothing scheduled).
@@ -199,6 +204,9 @@ impl Surface {
             pos,
             size: (w, h),
             presented: None,
+            alpha: 255,
+            presented_alpha: 255,
+            nudge: 0,
             events: Vec::new(),
             start: Instant::now(),
             due: None,
@@ -360,18 +368,19 @@ impl Surface {
     fn present(&mut self, dirty: IRect, full: bool) {
         let Some(dib) = &self.dib else { return };
         let (w, h) = (dib.w as i32, dib.h as i32);
-        let geometry = (self.pos, (w, h));
-        let moved = self.presented != Some(geometry);
+        let pos = (self.pos.0, self.pos.1 + self.nudge);
+        let geometry = (pos, (w, h));
+        let moved = self.presented != Some(geometry) || self.presented_alpha != self.alpha;
         if dirty.is_empty() && !moved {
             return;
         }
-        let dst = POINT { x: self.pos.0, y: self.pos.1 };
+        let dst = POINT { x: pos.0, y: pos.1 };
         let size = SIZE { cx: w, cy: h };
         let src = POINT { x: 0, y: 0 };
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: self.alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         // A resized window needs all of its pixels; otherwise just the changed rectangle.
@@ -396,6 +405,7 @@ impl Surface {
         let ok = unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info) }.as_bool();
         if ok {
             self.presented = Some(geometry);
+            self.presented_alpha = self.alpha;
         } else {
             // Try again in full next time.
             self.presented = None;

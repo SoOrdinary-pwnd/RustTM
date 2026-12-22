@@ -119,6 +119,22 @@ impl Default for State {
 }
 
 impl State {
+    pub fn loaded(&self) -> bool {
+        self.loaded_once
+    }
+
+    /// (display name, service name) of every service read so far.
+    pub fn names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.list.iter().map(|s| (s.display.as_str(), s.name.as_str()))
+    }
+
+    /// Show just this service and select it.
+    pub fn find(&mut self, name: String) {
+        self.filter = Filter::All;
+        self.search = name.clone();
+        self.sel = Some(name);
+    }
+
     /// Full list arrived (Msg::Services).
     pub fn receive(&mut self, r: Result<Vec<ServiceInfo>, String>) {
         self.loading = false;

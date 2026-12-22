@@ -11,8 +11,14 @@
 mod anim;
 mod apps;
 pub mod config;
+mod clips;
+mod controls;
 mod fonts;
+mod glyphs;
 mod host;
+mod hub;
+mod hub_host;
+pub mod index;
 mod icons;
 mod island;
 pub mod launch;
@@ -22,15 +28,20 @@ mod media;
 mod mini;
 mod net;
 mod pacer;
+mod pages;
 mod place;
 mod power;
 mod raster;
+mod reminders;
+mod search;
 mod settings;
 mod shapes;
 mod state;
 mod stats;
 mod surface;
+mod tasks;
 mod text;
+mod tools;
 mod weather;
 
 /// Entry point for `rusttm.exe --background`. Blocks until the companion exits.

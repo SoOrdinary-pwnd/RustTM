@@ -5,6 +5,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use super::reminders::{Date, WEEKDAYS};
+
 /// Samples kept for the mini monitor's sparklines (one per second).
 pub const HIST_LEN: usize = 60;
 
@@ -190,6 +192,7 @@ pub struct Clock {
     pub weekday: u32,
     pub day: u32,
     pub month: u32,
+    pub year: i32,
     pub millis: u32,
 }
 
@@ -215,15 +218,13 @@ impl Clock {
         if self.h < 12 { "AM" } else { "PM" }
     }
 
-    pub fn date_text(&self) -> String {
-        const WD: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        const MO: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        format!(
-            "{}, {} {}",
-            WD[self.weekday as usize % 7],
-            self.day,
-            MO[(self.month.max(1) as usize - 1) % 12]
-        )
+    pub fn date(&self) -> Date {
+        Date { y: self.year, m: self.month.clamp(1, 12) as u8, d: self.day.clamp(1, 31) as u8 }
+    }
+
+    /// "Tue, 22/12/2026" (or 12/22/2026).
+    pub fn date_text(&self, month_first: bool) -> String {
+        format!("{}, {}", WEEKDAYS[self.weekday as usize % 7], self.date().text(month_first))
     }
 
     /// Seconds until the displayed time changes.

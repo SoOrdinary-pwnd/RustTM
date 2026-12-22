@@ -68,8 +68,77 @@ pub(super) fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) 
     card_tip(ui, title, "", add)
 }
 
+/// Heading of the card that holds the Task Manager switch.
+pub(super) const TASKMGR_CARD: &str = "Task Manager replacement";
+pub(super) const ISLAND_CARD: &str = "Dynamic Island, mini monitor & background";
+
+/// A setting to scroll to: asked for when, first shown when, and the frame it was last found in
+/// (some titles appear twice: the first one counts).
+#[derive(Clone)]
+struct Jump {
+    title: &'static str,
+    asked: f64,
+    since: Option<f64>,
+    frame: u64,
+}
+
+fn jump_id() -> egui::Id {
+    egui::Id::unique("settings-jump")
+}
+
+/// Scroll to the card or setting titled `title` when its page is next shown, and point it out.
+pub(super) fn jump_to(ctx: &egui::Context, title: &'static str) {
+    let asked = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(jump_id(), Jump { title, asked, since: None, frame: 0 }));
+    ctx.request_repaint();
+}
+
+/// Strength (0..1) of the highlight on something that was just jumped to; also scrolls there.
+/// Call right before drawing it.
+pub(crate) fn jumped(ui: &mut Ui, title: &str) -> f32 {
+    let Some(mut j) = ui.data(|d| d.get_temp::<Jump>(jump_id())) else { return 0.0 };
+    let now = ui.input(|i| i.time);
+    // Not on this page after all: forget it instead of jumping there some other day.
+    if j.since.is_none() && now - j.asked > 3.0 {
+        ui.data_mut(|d| d.remove::<Jump>(jump_id()));
+        return 0.0;
+    }
+    let frame = ui.ctx().cumulative_frame_nr();
+    if j.title != title || j.frame == frame {
+        return 0.0;
+    }
+    let since = *j.since.get_or_insert(now);
+    let t = now - since;
+    if t > 2.2 {
+        ui.data_mut(|d| d.remove::<Jump>(jump_id()));
+        return 0.0;
+    }
+    j.frame = frame;
+    ui.data_mut(|d| d.insert_temp(jump_id(), j));
+    // For a moment: what's above may still be settling into its final height.
+    if t < 0.35 {
+        ui.scroll_to_cursor(Some(egui::Align::Center));
+    }
+    ui.ctx().request_repaint();
+    ((2.2 - t) / 0.8).clamp(0.0, 1.0) as f32
+}
+
+/// Title of a setting, lit up when it was just jumped to.
+pub(crate) fn title_label(ui: &mut Ui, title: &str) -> Response {
+    let glow = jumped(ui, title);
+    let back = ui.painter().add(egui::Shape::Noop);
+    let r = ui.label(title);
+    if glow > 0.0 {
+        let c = ui.visuals().hyperlink_color.gamma_multiply(glow);
+        ui.painter().set(back, egui::Shape::rect_filled(r.rect.expand2(egui::vec2(6.0, 3.0)), 6.0, c.gamma_multiply(0.3)));
+        ui.painter().rect_stroke(r.rect.expand2(egui::vec2(6.0, 3.0)), 6.0, Stroke::new(1.5, c), StrokeKind::Inside);
+    }
+    r
+}
+
 /// A card whose heading has an ⓘ explanation.
 pub(super) fn card_tip<R>(ui: &mut Ui, title: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let glow = jumped(ui, title);
     ui.add_space(8.0);
     if !title.is_empty() {
         ui.horizontal(|ui| {
@@ -83,7 +152,11 @@ pub(super) fn card_tip<R>(ui: &mut Ui, title: &str, tip: &str, add: impl FnOnce(
     let v = ui.visuals().clone();
     Frame::new()
         .fill(v.faint_bg_color)
-        .stroke(v.widgets.noninteractive.bg_stroke)
+        .stroke(if glow > 0.0 {
+            Stroke::new(2.0, v.hyperlink_color.gamma_multiply(glow))
+        } else {
+            v.widgets.noninteractive.bg_stroke
+        })
         .corner_radius(v.window_corner_radius)
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
@@ -96,7 +169,7 @@ pub(super) fn card_tip<R>(ui: &mut Ui, title: &str, tip: &str, add: impl FnOnce(
 /// Title (with its explanation on hover and an ⓘ) + optional grey description.
 fn row_text(ui: &mut Ui, title: &str, desc: &str, tip: &str) {
     ui.horizontal(|ui| {
-        let r = ui.label(title);
+        let r = title_label(ui, title);
         if !tip.is_empty() {
             r.on_hover_text(tip);
             util::info_icon(ui, tip);
@@ -478,7 +551,7 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
         // ---------- Dynamic Island, mini monitor & background ----------
         card_tip(
             ui,
-            "Dynamic Island, mini monitor & background",
+            ISLAND_CARD,
             "These run in a separate, light RustTM background process (tray icon), so they keep working after you close this window — and closing this window frees its memory and GPU.",
             |ui| {
                 row_tip(
@@ -604,7 +677,7 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
         // ---------- Task Manager replacement ----------
         card_tip(
             ui,
-            "Task Manager replacement",
+            TASKMGR_CARD,
             "Makes Windows open RustTM wherever it would open Task Manager. Fully reversible.",
             |ui| taskmgr_card(app, ui),
         );

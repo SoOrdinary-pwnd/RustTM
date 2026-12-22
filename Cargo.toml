@@ -6,7 +6,7 @@ members = [".", "installer", "shellext", "packaging"]
 default-members = ["."]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 
@@ -70,6 +70,17 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Security_Cryptography",
+    # The island's tabs: clipboard, sound, brightness, radios.
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_IO",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Devices_Radios",
 ]
 
 [build-dependencies]

@@ -80,7 +80,22 @@ impl Default for State {
     }
 }
 
+/// Read the list if that hasn't happened yet (RustTM's search needs it before the page opens).
+pub(super) fn ensure_loaded(app: &mut RustTm) {
+    if !app.startup.loaded_once && !app.startup.loading {
+        reload(app);
+    }
+}
+
 impl State {
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.rows.iter().map(|r| r.item.display.as_str())
+    }
+
+    pub fn find(&mut self, name: String) {
+        self.search = name;
+    }
+
     fn get(&self, key: &str) -> Option<&Row> {
         self.rows.iter().find(|r| r.item.key() == key)
     }
@@ -172,7 +187,7 @@ fn toggle(app: &mut RustTm, key: &str) {
     });
 }
 
-fn drain(app: &mut RustTm) {
+pub(super) fn drain(app: &mut RustTm) {
     while let Ok(m) = app.startup.rx.try_recv() {
         match m {
             Internal::Items(g, rows) if g == app.startup.generation => {

@@ -110,7 +110,7 @@ fn file_mtime() -> Option<SystemTime> {
 
 fn row_text(ui: &mut Ui, title: &str, desc: &str, tip: &str) {
     ui.horizontal(|ui| {
-        ui.label(title).on_hover_text(tip);
+        crate::ui::settings_title(ui, title).on_hover_text(tip);
         util::info_icon(ui, tip);
     });
     if !desc.is_empty() {
@@ -167,6 +167,7 @@ fn check(ui: &mut Ui, title: &str, desc: &str, tip: &str, value: &mut bool) -> b
 fn section(ui: &mut Ui, title: &str, tip: &str) {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
+        crate::ui::settings_jump(ui, title);
         ui.label(util::strong(title));
         if !tip.is_empty() {
             util::info_icon(ui, tip);
@@ -296,6 +297,33 @@ pub fn ui(ui: &mut Ui) {
         });
     });
 
+    // ---- tabs ----
+    section(ui, "Search & clipboard", "The tabs at the top of the open island: Home, Search, Tasks, Clipboard, Tools and Controls.");
+    ui.add_enabled_ui(c.cfg.island, |ui| {
+        row(
+            ui,
+            "Search shortcut",
+            "Opens the island's search from anywhere.",
+            "Finds apps, open windows, settings and files, and works out sums. If another app already uses the shortcut, Win+Alt+Space is used instead. File names are only read into memory while you use search.",
+            |ui| {
+                const KEYS: [(&str, &str); 4] = [("alt", "Alt+Space"), ("ctrl", "Ctrl+Space"), ("win+alt", "Win+Alt+Space"), ("off", "Off")];
+                let now = KEYS.iter().find(|k| k.0 == c.cfg.search_key).map_or("Off", |k| k.1);
+                egui::ComboBox::from_id_salt("search-key").selected_text(now).show_ui(ui, |ui| {
+                    for (key, label) in KEYS {
+                        ui.selectable_value(&mut c.cfg.search_key, key.to_string(), label);
+                    }
+                });
+            },
+        );
+        check(
+            ui,
+            "Clipboard history",
+            "Keeps the last things you copied in the Clipboard tab.",
+            "Kept in memory only and gone when RustTM's background app closes, except text you pin, which is stored encrypted for your Windows account. Items that password managers mark as private are never kept.",
+            &mut c.cfg.clipboard_history,
+        );
+    });
+
     // ---- shortcuts ----
     section(
         ui,
@@ -364,6 +392,27 @@ pub fn ui(ui: &mut Ui) {
             for (label, v, tip) in [("24-hour", Some(true), "14:05"), ("12-hour", Some(false), "2:05 PM"), ("Windows", None, "Same as the Windows clock")] {
                 if ui.selectable_label(c.cfg.clock_24h == v, label).on_hover_text(tip).clicked() {
                     c.cfg.clock_24h = v;
+                }
+            }
+        },
+    );
+
+    check(
+        ui,
+        "Show the date",
+        "Today's date next to the clock.",
+        "Shows today's date in the closed island. The open island always shows it.",
+        &mut c.cfg.show_date,
+    );
+    row(
+        ui,
+        "Date format",
+        "How the island and its calendar write dates.",
+        "Day first (22/12/2026) or month first (12/22/2026).",
+        |ui| {
+            for (label, v) in [("MM/DD/YYYY", true), ("DD/MM/YYYY", false)] {
+                if ui.selectable_label(c.cfg.month_first == v, label).clicked() {
+                    c.cfg.month_first = v;
                 }
             }
         },

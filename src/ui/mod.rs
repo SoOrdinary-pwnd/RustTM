@@ -2,6 +2,7 @@
 
 mod alerts;
 mod gaming_page;
+mod global_search;
 mod history_page;
 mod icons;
 pub mod logo;
@@ -172,6 +173,8 @@ pub struct RustTm {
     settings_dirty: Option<Instant>,
     pub page: Page,
     pub device: Device,
+    /// Search box in the sidebar.
+    pub find: global_search::State,
     pub procs: processes::State,
     pub services: services_page::State,
     pub startup: startup_page::State,
@@ -196,6 +199,15 @@ pub struct RustTm {
 
 /// Animations stop after this long without mouse / keyboard input.
 const IDLE_AFTER: Duration = Duration::from_secs(20);
+
+/// For the island's settings, which are drawn by `companion::settings`.
+pub(crate) fn settings_title(ui: &mut egui::Ui, title: &str) -> egui::Response {
+    settings_page::title_label(ui, title)
+}
+
+pub(crate) fn settings_jump(ui: &mut egui::Ui, title: &str) {
+    settings_page::jumped(ui, title);
+}
 
 impl RustTm {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -230,6 +242,7 @@ impl RustTm {
             settings_dirty: None,
             page,
             device: Device::Cpu,
+            find: Default::default(),
             procs: Default::default(),
             services: Default::default(),
             startup: Default::default(),

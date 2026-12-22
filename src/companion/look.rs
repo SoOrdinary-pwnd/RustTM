@@ -173,11 +173,11 @@ pub fn ink(a: f32) -> Color32 {
 }
 
 pub fn dim() -> Color32 {
-    ink(0.58)
+    ink(0.80)
 }
 
 pub fn faint() -> Color32 {
-    ink(0.38)
+    ink(0.62)
 }
 
 pub fn accent() -> Color32 {
@@ -203,12 +203,14 @@ pub fn island_bg() -> Color32 {
 }
 
 /// Island glass colour at (`u`, `v`) of its rect (0..1): the main window's gradient.
-pub fn island_bg_at(u: f32, v: f32) -> Color32 {
+/// `open` (0..1): the open card is less see-through, so its text stays readable over anything.
+pub fn island_bg_at(u: f32, v: f32, open: f32) -> Color32 {
     let c = cur();
     let (u, v) = (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
     let top = mix3(c.grad[0], c.grad[1], u);
     let bottom = mix3(c.grad[2], c.grad[3], u);
-    col(mix3(top, bottom, v), c.alpha)
+    let alpha = c.alpha + (c.alpha.max(0.95) - c.alpha) * open.clamp(0.0, 1.0);
+    col(mix3(top, bottom, v), alpha)
 }
 
 pub fn hairline() -> Color32 {

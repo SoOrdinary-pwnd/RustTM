@@ -30,8 +30,9 @@ foreach ($key in 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots',
 }
 $roots += (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10')
 $sdkBin = $null
-foreach ($root in ($roots | Select-Object -Unique)) {
-    $bin = Join-Path $root 'bin'
+# (Not `$root`: PowerShell ignores case, so that would overwrite the $Root parameter.)
+foreach ($kit in ($roots | Select-Object -Unique)) {
+    $bin = Join-Path $kit 'bin'
     if (-not (Test-Path $bin)) { continue }
     $best = Get-ChildItem -Path $bin -Directory -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '^\d+(\.\d+){3}$' } |

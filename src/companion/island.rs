@@ -13,8 +13,10 @@
 use egui::{Color32, CursorIcon, Event, Painter, PointerButton, Pos2, Rect, Shape, Stroke, TextureId, Ui, Vec2, pos2, vec2};
 
 use super::anim::{Spring, lerp, smoothstep};
+use super::hub::{HubAction, HubView, Page};
 use super::icons;
 use super::look::*;
+use super::pages::{self, PagesUi, SliderId};
 use super::raster::{Layer, layer_shape};
 use super::shapes::{self, Fill};
 use super::state::{Clock, LyricsState, Stats, Track, Weather, fmt_gb, fmt_time, lyric_at, sky};
@@ -46,6 +48,10 @@ pub struct ViewCfg {
     /// Lyric lines visible at once (3–7).
     pub lyric_lines: u8,
     pub power: bool,
+    /// Today's date in the closed island too.
+    pub date: bool,
+    /// MM/DD/YYYY instead of DD/MM/YYYY.
+    pub month_first: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -90,9 +96,13 @@ pub struct View<'a> {
     pub bounds: Rect,
     /// Height of the work area (points): the open card is made to fit in it.
     pub screen_h: f32,
+    /// Leaving (or appearing): 0 = fully here, 1 = gone.
+    pub leave: f32,
+    /// What the tabs show.
+    pub hub: HubView<'a>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PowerAction {
     Lock,
     Sleep,
@@ -124,10 +134,14 @@ pub enum Action {
     /// The "+" tile: add an app to the dock.
     AddShortcut,
     Power(PowerAction),
+    /// Something on one of the tabs.
+    Hub(HubAction),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Btn {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Btn {
+    Hub(HubAction),
+    Slider(SliderId),
     Prev,
     Play,
     Next,
@@ -161,6 +175,8 @@ pub struct Output {
     pub needed: Vec2,
     /// Expanded (or expanding).
     pub expanded: bool,
+    /// The open card can still be seen (it fades out while closing).
+    pub card: bool,
     /// Clickable buttons (window coordinates): presses there never start a drag.
     pub hot: Vec<Rect>,
     /// Dock tiles of the user's shortcuts (index into the dock, window coordinates), for
@@ -178,6 +194,7 @@ impl Default for Output {
             pill: Rect::NOTHING,
             needed: Vec2::ZERO,
             expanded: false,
+            card: false,
             hot: Vec::new(),
             tiles: Vec::new(),
             cursor: CursorIcon::Default,
@@ -222,6 +239,14 @@ pub struct IslandUi {
     dt: f32,
     /// Play state shown on the play / pause button.
     shown_playing: bool,
+    /// The tabs.
+    pub pages: PagesUi,
+    collapsed_at: f64,
+    /// Stay open this long without the pointer (seconds; set by [`Self::show_page`]).
+    hold_req: f64,
+    hold_until: f64,
+    /// The previous frame was part of an animation.
+    was_moving: bool,
 }
 
 impl IslandUi {
@@ -244,7 +269,34 @@ impl IslandUi {
         self.press = None;
         self.hover_since = None;
         self.leave_since = None;
+        self.hold_until = 0.0;
         self.p.snap(0.0);
+    }
+
+    /// Close with the usual animation (also when the pointer is still on the island).
+    pub fn close(&mut self) {
+        let now = self.last_t.unwrap_or(0.0);
+        self.collapse(now);
+        self.hover_since = None;
+        self.leave_since = None;
+        self.hold_until = 0.0;
+        self.expand_req = false;
+    }
+
+    /// Open the island on `page` right away (keyboard shortcut).
+    pub fn open_page(&mut self, page: Page) {
+        self.pages.go(page, self.last_t.unwrap_or(0.0));
+        self.expand_req = true;
+    }
+
+    /// Open on `page` for a moment to show a result, without the pointer on the island.
+    pub fn show_page(&mut self, page: Page) {
+        self.open_page(page);
+        self.hold_req = 2.5;
+    }
+
+    pub fn page(&self) -> Page {
+        self.pages.page
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -259,6 +311,10 @@ impl IslandUi {
 
     fn expand(&mut self, now: f64) {
         if !self.expanded {
+            // Back on Home unless it was closed only a moment ago.
+            if !self.expand_req && now - self.collapsed_at > 6.0 {
+                self.pages.go(Page::Home, now);
+            }
             self.expanded = true;
             self.expanded_at = now;
             self.layout_at = now;
@@ -271,21 +327,24 @@ impl IslandUi {
             self.power = PowerMenu::Closed;
             self.press = None;
             self.layout_at = now;
+            self.collapsed_at = now;
+            self.pages.slider = None;
+            self.pages.armed = None;
         }
     }
 }
 
 /// Earliest of the repaint deadlines (seconds from now).
-struct Wake(f64);
+pub struct Wake(f64);
 impl Wake {
-    fn at(&mut self, secs: f64) {
+    pub fn at(&mut self, secs: f64) {
         if secs.is_finite() && secs >= 0.0 {
             self.0 = self.0.min(secs);
         }
     }
 }
 
-fn snap(x: f32, ppp: f32) -> f32 {
+pub fn snap(x: f32, ppp: f32) -> f32 {
     (x * ppp).round() / ppp
 }
 
@@ -305,7 +364,7 @@ const GAP: f32 = 12.0;
 const TITLE_MAX: f32 = 200.0;
 
 fn stat_chip_width(p: &Painter, label: &str, value: f32) -> f32 {
-    let l = line(p, label, semibold(9.5), faint());
+    let l = line(p, label, semibold(10.5), faint());
     let v = line(p, &pct(value), semibold(12.5), fg());
     l.size().x + 4.0 + v.size().x
 }
@@ -320,6 +379,10 @@ fn right_cluster_width(p: &Painter, v: &View) -> f32 {
     if let Some(wx) = v.weather.filter(|_| v.cfg.weather) {
         let tx = line(p, &temp(wx.temp_c, v.cfg.fahrenheit), semibold(13.0), fg());
         w += 18.0 + 5.0 + tx.size().x;
+        parts += 1;
+    }
+    if v.cfg.date {
+        w += line(p, &v.clock.date().text(v.cfg.month_first), semibold(13.0), dim()).size().x;
         parts += 1;
     }
     let time = line(p, &time_text(v), semibold(13.0), fg());
@@ -353,6 +416,7 @@ fn collapsed_size(p: &Painter, v: &View) -> Vec2 {
 enum VBlock {
     Art,
     Time,
+    Date,
     Divider,
     Weather,
     Gauge(usize),
@@ -367,6 +431,7 @@ fn vblock_height(b: VBlock, v: &View) -> f32 {
     match b {
         VBlock::Art => VC_ART,
         VBlock::Time => 36.0 + if v.cfg.h24 { 0.0 } else { 11.0 },
+        VBlock::Date => 18.0,
         VBlock::Divider => 17.0,
         VBlock::Weather => 34.0,
         VBlock::Gauge(_) => VC_GAUGE + 13.0,
@@ -383,6 +448,9 @@ fn vertical_blocks(v: &View) -> Vec<VBlock> {
         b.push(VBlock::Gap(10.0));
     }
     b.push(VBlock::Time);
+    if v.cfg.date {
+        b.push(VBlock::Date);
+    }
     if has_weather(v) {
         b.push(VBlock::Divider);
         b.push(VBlock::Weather);
@@ -490,7 +558,7 @@ fn dock_height(v: &View, st: &IslandUi, w: f32, narrow: bool) -> f32 {
 /// Height of the big clock + date block shown when nothing plays.
 fn big_clock_height(p: &Painter, v: &View, narrow: bool) -> f32 {
     let tg = line(p, &time_text(v), display(BIG_CLOCK[usize::from(narrow)]), fg());
-    let dg = line(p, &v.clock.date_text(), regular(14.0), dim());
+    let dg = line(p, &v.clock.date_text(v.cfg.month_first), regular(14.0), dim());
     // The display font has generous line spacing: the glyphs sit 8 pt below the top and the
     // date tucks 4 pt into the line box.
     (tg.size().y - 8.0 - 4.0 + dg.size().y).ceil()
@@ -543,9 +611,29 @@ fn layout_with(p: &Painter, v: &View, st: &IslandUi, lyric_lines: u8) -> Lay {
     Lay { w, pad, narrow, prog_y, ctrl_y, lyr, div_y, info_y, info_h, dock_y, h: y.ceil() }
 }
 
+/// Padding above the tab bar.
+const TABS_PAD: f32 = 12.0;
+
+/// Height the tab bar adds to the card.
+fn tabs_chrome(_v: &View) -> f32 {
+    TABS_PAD + pages::TABS_H
+}
+
+/// The tab bar sits on the side the island is pinned to, so it stays put when pages of
+/// different heights are opened.
+fn tabs_below(v: &View) -> bool {
+    v.anchor_frac.y > 0.75
+}
+
 /// Lay the card out, then make it fit the screen: fewer lyric lines first, then none.
 fn layout(p: &Painter, v: &View, st: &IslandUi) -> Lay {
-    let max_h = v.screen_h - 2.0;
+    let chrome = tabs_chrome(v);
+    if st.pages.page != Page::Home {
+        let mut lay = layout_with(p, v, st, 0);
+        lay.h = pages::page_height(lay.narrow, v.screen_h, chrome + lay.pad) + lay.pad;
+        return lay;
+    }
+    let max_h = v.screen_h - 2.0 - chrome;
     let mut n = v.cfg.lyric_lines.clamp(3, 7);
     loop {
         let lay = layout_with(p, v, st, n);
@@ -588,6 +676,9 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     let mut out = Output::default();
     let now = ui.input(|i| i.time);
     let dt = st.last_t.map(|t| (now - t) as f32).unwrap_or(0.0).clamp(0.0, 0.1);
+    // After a rest the last frame is long gone: start new motion from its beginning instead
+    // of skipping the first tenth of a second (that made clicks look abrupt).
+    let dt = if st.was_moving { dt } else { dt.min(1.0 / 120.0) };
     st.last_t = Some(now);
     st.dt = dt;
     let base = ui.painter().clone();
@@ -612,14 +703,19 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     }
 
     // ---- hover → expand / collapse (small delays so passing over doesn't flicker) ----
-    if v.dragging {
+    if v.dragging || v.leave > 0.0 {
         st.collapse(now);
         st.hover_since = None;
         st.leave_since = None;
         st.expand_req = false;
-    } else if std::mem::take(&mut st.expand_req) {
+    } else if st.expand_req {
         st.expand(now);
-    } else if v.hover {
+        st.hold_until = now + std::mem::take(&mut st.hold_req);
+        st.expand_req = false;
+    } else if v.hover || (v.hub.typing && st.expanded) || st.pages.slider.is_some() || now < st.hold_until {
+        if now < st.hold_until {
+            wake.at(st.hold_until - now + 0.01);
+        }
         st.leave_since = None;
         let since = *st.hover_since.get_or_insert(now);
         if !st.expanded {
@@ -644,7 +740,7 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     // ---- sizes & springs ----
     let col = collapsed_size(&base, v);
     let lay = layout(&base, v, st);
-    let exp = vec2(lay.w, lay.h);
+    let exp = vec2(lay.w, lay.h + tabs_chrome(v));
     if !st.init {
         st.init = true;
         st.cw.snap(col.x);
@@ -664,10 +760,16 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     }
     let t = st.p.value;
     let size = vec2(lerp(st.cw.value, st.ew.value, t), lerp(st.ch.value, st.eh.value, t)).max(vec2(8.0, 8.0));
+    // Leaving: the pill draws itself in towards its edge of the screen.
+    let gone = v.leave.clamp(0.0, 1.0);
+    let size = vec2(size.x * (1.0 - 0.55 * gone), size.y * (1.0 - 0.35 * gone)).max(vec2(8.0, 8.0));
+    if v.leave > 0.0 {
+        moving = true;
+    }
     let pill = place(v, size);
     // Corner roundness follows the main app's setting (a full capsule at the default).
     let rk = round_k();
-    let col_radius = st.cw.value.min(st.ch.value) / 2.0 * rk.clamp(0.45, 1.0);
+    let col_radius = size.min_elem().min(st.cw.value.min(st.ch.value)) / 2.0 * rk.clamp(0.45, 1.0);
     let radius = lerp(col_radius, R_EXP * rk, t.clamp(0.0, 1.0)).min(size.min_elem() / 2.0);
     out.pill = pill;
     out.expanded = st.expanded;
@@ -677,12 +779,13 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
 
     // ---- background ----
     let pts = shapes::squircle(pill, radius, ppp);
+    let open = t;
     let mut bg = shapes::fill_convex(&pts, Fill::Color(island_bg()), ppp);
     // Same gradient as the main window; the anti-aliasing feather keeps its transparency.
     for v in &mut bg.vertices {
         if v.color.a() > 0 {
             let t = (v.pos - pill.min) / pill.size().max(egui::vec2(1.0, 1.0));
-            v.color = island_bg_at(t.x, t.y);
+            v.color = island_bg_at(t.x, t.y, open);
         }
     }
     base.add(Shape::mesh(bg));
@@ -695,7 +798,7 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     }
 
     // ---- collapsed content ----
-    let a_col = (1.0 - smoothstep(0.0, 0.35, t)) * orient_fade;
+    let a_col = (1.0 - smoothstep(0.0, 0.35, t)) * orient_fade * (1.0 - smoothstep(0.0, 0.6, gone));
     if a_col > 0.004 {
         let mut p = painter.clone();
         p.set_opacity(a_col);
@@ -708,7 +811,8 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     }
 
     // ---- expanded content ----
-    let a_exp = smoothstep(0.45, 0.95, t) * orient_fade;
+    let a_exp = smoothstep(0.45, 0.95, t) * orient_fade * (1.0 - smoothstep(0.0, 0.6, gone));
+    out.card = st.expanded || a_exp > 0.004;
     let ready = st.expanded && t > 0.9 && now - st.expanded_at > 0.25 && now - st.layout_at > 0.25 && !v.dragging;
     let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|_| v.hover && !v.dragging);
     let mut hits: Vec<(Btn, Rect)> = Vec::new();
@@ -717,7 +821,29 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
         p.set_opacity(a_exp);
         let erect = place(v, exp);
         let mut cx = Cx { p: &p, ppp, pointer: pointer.filter(|_| ready), press: st.press, hits: &mut hits };
-        draw_expanded(&mut cx, erect, &lay, v, st, &mut wake, &mut moving);
+        let below = tabs_below(v);
+        let mut content = erect;
+        let tabs_y = if below {
+            content.max.y -= tabs_chrome(v);
+            erect.max.y - TABS_PAD - pages::TABS_H
+        } else {
+            content.min.y += tabs_chrome(v);
+            erect.min.y + TABS_PAD
+        };
+        let tabs = Rect::from_min_size(pos2(erect.min.x + TABS_PAD, tabs_y), vec2(erect.width() - 2.0 * TABS_PAD, pages::TABS_H));
+        moving |= pages::draw_tabs(&mut cx, tabs, &mut st.pages, now, dt);
+        if st.pages.page == Page::Home {
+            draw_expanded(&mut cx, content, &lay, v, st, &mut wake, &mut moving);
+        } else {
+            sync_lyrics_focus(v, st, 0.0, true);
+            let (top, bottom) = if below { (lay.pad, 0.0) } else { (pages::TABS_GAP, lay.pad - 4.0) };
+            let area = Rect::from_min_max(
+                pos2(snap(content.min.x + lay.pad, ppp), snap(content.min.y + top, ppp)),
+                pos2(snap(content.max.x - lay.pad, ppp), snap(content.max.y - bottom, ppp)),
+            );
+            let f = pages::Frame { hub: &v.hub, stats: v.stats, narrow: lay.narrow, now, dt, h24: v.cfg.h24, month_first: v.cfg.month_first };
+            pages::draw_page(&mut cx, area, &f, &mut st.pages, &mut wake, &mut moving);
+        }
     } else {
         // Lyrics keep following the song while collapsed, so they're right when you look.
         sync_lyrics_focus(v, st, 0.0, true);
@@ -727,6 +853,31 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     let hit = |q: Pos2| hits.iter().rev().find(|(_, r)| r.contains(q)).map(|(b, _)| *b);
     let events = ui.input(|i| i.events.clone());
     for e in &events {
+        // Sliders follow the pointer while pressed.
+        let (q, up) = match e {
+            Event::PointerMoved(q) => (Some(*q), false),
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } => {
+                if *pressed && ready && let Some(Btn::Slider(id)) = hit(*pos) {
+                    st.pages.slider = Some(id);
+                }
+                (Some(*pos), !*pressed)
+            }
+            _ => (None, false),
+        };
+        if let (Some(id), Some(q)) = (st.pages.slider, q) {
+            if let Some(val) = st.pages.slider_value(id, q) {
+                st.pages.held = Some((id, val, now));
+                let pc = (val * 100.0).round() as u8;
+                let a = Action::Hub(if id == SliderId::Volume { HubAction::Volume(pc) } else { HubAction::Brightness(pc) });
+                if out.actions.last() != Some(&a) {
+                    out.actions.push(a);
+                }
+                moving = true;
+            }
+            if up {
+                st.pages.slider = None;
+            }
+        }
         if let Event::PointerButton { pos, button: PointerButton::Primary, pressed, .. } = e {
             if *pressed {
                 st.press = if ready { hit(*pos) } else { None };
@@ -734,12 +885,15 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
                 && ready
                 && hit(*pos) == Some(b)
             {
+                st.pages.tapped(b, now);
                 click(st, b, now, &mut out.actions);
+                moving = true;
             }
         }
     }
     if events.iter().any(|e| matches!(e, Event::PointerGone)) {
         st.press = None;
+        st.pages.slider = None;
     }
     out.hot = hits.iter().map(|(_, r)| *r).collect();
     out.tiles = hits.iter().filter_map(|(b, r)| if let Btn::Dock(i) = b { Some((*i, *r)) } else { None }).collect();
@@ -754,6 +908,7 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     // ---- when to paint next ----
     wake.at(v.clock.until_change(v.cfg.seconds));
     out.animating = moving;
+    st.was_moving = moving;
     if wake.0.is_finite() {
         out.wake = Some(wake.0);
     }
@@ -767,6 +922,22 @@ fn click(st: &mut IslandUi, b: Btn, now: f64, actions: &mut Vec<Action>) {
         Btn::Play => {
             actions.push(Action::PlayPause);
             st.play_override = Some((!st.shown_playing, now));
+        }
+        Btn::Slider(_) => {}
+        Btn::Hub(a) => {
+            if a.needs_confirm() && st.pages.armed.map(|x| x.0) != Some(a) {
+                st.pages.armed = Some((a, now));
+                return;
+            }
+            st.pages.armed = None;
+            if let HubAction::Page(pg) = a
+                && pg != st.pages.page
+            {
+                st.pages.go(pg, now);
+                // Shorter guard than for expanding: tabs are often clicked in a row.
+                st.layout_at = now - 0.12;
+            }
+            actions.push(Action::Hub(a));
         }
         Btn::Dock(i) => actions.push(Action::Launch(i)),
         Btn::Add => actions.push(Action::AddShortcut),
@@ -797,18 +968,18 @@ fn click(st: &mut IslandUi, b: Btn, now: f64, actions: &mut Vec<Action>) {
 }
 
 /// Painting context for the expanded card's buttons.
-struct Cx<'a> {
-    p: &'a Painter,
-    ppp: f32,
+pub struct Cx<'a> {
+    pub p: &'a Painter,
+    pub ppp: f32,
     /// Pointer, only while clicks are allowed.
-    pointer: Option<Pos2>,
-    press: Option<Btn>,
-    hits: &'a mut Vec<(Btn, Rect)>,
+    pub pointer: Option<Pos2>,
+    pub press: Option<Btn>,
+    pub hits: &'a mut Vec<(Btn, Rect)>,
 }
 
 impl Cx<'_> {
     /// Register a button; returns (hovered, pressed).
-    fn button(&mut self, b: Btn, r: Rect) -> (bool, bool) {
+    pub fn button(&mut self, b: Btn, r: Rect) -> (bool, bool) {
         self.hits.push((b, r));
         let hov = self.pointer.is_some_and(|q| r.contains(q));
         (hov, hov && self.press == Some(b))
@@ -900,7 +1071,7 @@ fn draw_right_cluster(p: &Painter, mut x: f32, cy: f32, v: &View) {
             if i > 0 {
                 x += 10.0;
             }
-            let l = line(p, label, semibold(9.5), faint());
+            let l = line(p, label, semibold(10.5), faint());
             let vg = line(p, &pct(val), semibold(12.5), fg());
             p.galley(pos2(x, cy - l.size().y / 2.0 + 0.5), l.clone(), fg());
             x += l.size().x + 4.0;
@@ -916,6 +1087,12 @@ fn draw_right_cluster(p: &Painter, mut x: f32, cy: f32, v: &View) {
         let tg = line(p, &temp(wx.temp_c, v.cfg.fahrenheit), semibold(13.0), fg());
         p.galley(pos2(x, cy - tg.size().y / 2.0), tg.clone(), fg());
         x += tg.size().x;
+    }
+    if v.cfg.date {
+        sep(p, &mut x, &mut first);
+        let d = line(p, &v.clock.date().text(v.cfg.month_first), semibold(13.0), dim());
+        p.galley(pos2(x, cy - d.size().y / 2.0), d.clone(), fg());
+        x += d.size().x;
     }
     sep(p, &mut x, &mut first);
     let time = line(p, &time_text(v), semibold(13.0), fg());
@@ -936,6 +1113,10 @@ fn draw_collapsed_vertical(p: &Painter, r: Rect, v: &View) {
                 let art = Rect::from_min_size(pos2(snap(cx - VC_ART / 2.0, ppp), snap(y, ppp)), vec2(VC_ART, VC_ART));
                 draw_art(p, art, v.art.map(|a| a[1]), 8.5 * round_k().min(1.0));
             }
+            VBlock::Date => {
+                let (a, b) = if v.cfg.month_first { (v.clock.month, v.clock.day) } else { (v.clock.day, v.clock.month) };
+                centred(line(p, &format!("{a:02}/{b:02}"), semibold(11.0), dim()), y + 2.0);
+            }
             VBlock::Time => {
                 let hh = if v.cfg.h24 {
                     v.clock.h
@@ -949,7 +1130,7 @@ fn draw_collapsed_vertical(p: &Painter, r: Rect, v: &View) {
                 centred(line(p, &hs, display(17.0), fg()), y - 3.0);
                 centred(line(p, &format!("{:02}", v.clock.m), display(17.0), fg()), y + 15.0);
                 if !v.cfg.h24 {
-                    centred(line(p, v.clock.ampm(), semibold(8.5), dim()), y + 35.0);
+                    centred(line(p, v.clock.ampm(), semibold(9.0), dim()), y + 35.0);
                 }
             }
             VBlock::Divider => {
@@ -970,7 +1151,7 @@ fn draw_collapsed_vertical(p: &Painter, r: Rect, v: &View) {
                 let num = val.map(|x| format!("{:.0}", x.clamp(0.0, 100.0))).unwrap_or_else(|| "–".into());
                 let ng = line(p, &num, semibold(if num.len() > 2 { 9.5 } else { 11.0 }), fg());
                 p.galley(pos2(snap(c.x - ng.size().x / 2.0, ppp), snap(c.y - ng.size().y / 2.0, ppp)), ng, fg());
-                centred(line(p, label, semibold(8.5), faint()), y + VC_GAUGE + 1.0);
+                centred(line(p, label, semibold(9.0), faint()), y + VC_GAUGE + 1.0);
             }
             VBlock::Gap(_) => {}
         }
@@ -1040,7 +1221,7 @@ fn draw_expanded(cx: &mut Cx, r: Rect, lay: &Lay, v: &View, st: &mut IslandUi, w
         let mut text_right = x1;
         if !lay.narrow {
             let tg = line(p, &time, display(30.0), fg());
-            let dg = line(p, &v.clock.date_text(), regular(13.0), dim());
+            let dg = line(p, &v.clock.date_text(v.cfg.month_first), regular(13.0), dim());
             let cw = tg.size().x.max(dg.size().x);
             let ty = top + lay.pad + 2.0;
             p.galley(pos2(x1 - tg.size().x, ty - 4.0), tg.clone(), fg());
@@ -1080,9 +1261,9 @@ fn draw_expanded(cx: &mut Cx, r: Rect, lay: &Lay, v: &View, st: &mut IslandUi, w
                 wake.at(1.0 - pos.fract());
             }
         }
-        let el = line(p, &fmt_time(pos), semibold(11.0), faint());
+        let el = line(p, &fmt_time(pos), semibold(12.0), faint());
         let rem = if tr.duration > 0.0 { format!("-{}", fmt_time((tr.duration - pos).max(0.0))) } else { "--:--".into() };
-        let tot = line(p, &rem, semibold(11.0), faint());
+        let tot = line(p, &rem, semibold(12.0), faint());
         p.galley(pos2(x0, py + 11.0), el, fg());
         p.galley(pos2(x1 - tot.size().x, py + 11.0), tot, fg());
 
@@ -1126,7 +1307,7 @@ fn draw_expanded(cx: &mut Cx, r: Rect, lay: &Lay, v: &View, st: &mut IslandUi, w
             let ap = line(p, v.clock.ampm(), semibold(13.0), dim());
             p.galley(pos2(x0 + tg.size().x + 5.0, ty - 8.0 + tg.size().y - ap.size().y - 10.0), ap, fg());
         }
-        let dg = line(p, &v.clock.date_text(), regular(14.0), dim());
+        let dg = line(p, &v.clock.date_text(v.cfg.month_first), regular(14.0), dim());
         p.galley(pos2(x0, ty - 8.0 + tg.size().y - 4.0), dg, fg());
         if let Some(wx) = v.weather.filter(|_| v.cfg.weather)
             && !lay.narrow
@@ -1206,7 +1387,7 @@ fn draw_clock_row(p: &Painter, x0: f32, x1: f32, cy: f32, v: &View) {
         let ap = line(p, v.clock.ampm(), semibold(11.0), dim());
         p.galley(pos2(x0 + tg.size().x + 4.0, base - ap.size().y - 5.0), ap, fg());
     }
-    let dg = line(p, &v.clock.date_text(), regular(13.0), dim());
+    let dg = line(p, &v.clock.date_text(v.cfg.month_first), regular(13.0), dim());
     p.galley(pos2(x1 - dg.size().x, cy - dg.size().y / 2.0), dg, fg());
 }
 
@@ -1522,7 +1703,7 @@ fn wrap_rows(p: &Painter, text: &str, font: &egui::FontId, max_w: f32) -> Vec<St
     rows
 }
 
-fn is_rtl_text(s: &str) -> bool {
+pub fn is_rtl_text(s: &str) -> bool {
     super::text::visual_runs(s).is_some()
         && s.chars().find(|c| c.is_alphabetic()).is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }

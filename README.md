@@ -46,9 +46,16 @@
 - Optional in-game overlay with CPU / GPU / RAM / VRAM / temperature
 - Everything is restored when the game closes
 
+**Search everything** (Ctrl+K)
+- Pages, settings, tools, processes, services, startup apps and hardware; opens the exact place
+
 **Dynamic Island**
 - Now playing (Spotify and other media apps) with album art and synced lyrics, weather, clock and live CPU / GPU
 - Your own app shortcuts (the **+** tile adds any app), and a power menu
+- **Search** (Alt+Space): apps, open windows, Windows settings, files and sums; forgives typos and learns what you open
+- **Tasks**: live CPU / GPU / RAM and every app, with an End button
+- **Calendar** with reminders and notes; Windows notifies you when one is due
+- **Clipboard** history with pins, **Tools** (screenshot, colour picker, timer, temp cleanup ...) and **Controls** (volume, output device, brightness, Wi-Fi, Bluetooth, microphone, dark mode, power plan)
 - Follows RustTM's theme; drag it to any edge (vertical when docked to a side)
 - Stays on top of borderless and fullscreen games; while you play, clicks pass straight through to the game
 - A separate mini monitor ("Resources") can sit in any corner
@@ -97,6 +104,8 @@ RustTM collects nothing about you. The only internet requests come from the Dyna
 - your approximate city from ipapi.co / ipwho.is, only if you haven't typed a city
 
 Settings and usage history stay on your PC in `%APPDATA%\RustTM`.
+
+The island's search never sends what you type anywhere, unless you pick "Search the web". It remembers what you opened (`search-history.json`) to rank it higher next time. Reminders are stored in `reminders.json`. Clipboard history is kept in memory only; text you pin is stored encrypted for your Windows account, and items password managers mark as private are never recorded.
 
 ## Notes
 

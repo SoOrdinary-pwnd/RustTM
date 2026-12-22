@@ -17,7 +17,9 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
         ui.add_space(2.0);
         ui.label(util::subtitle("RustTM"));
     });
-    ui.add_space(12.0);
+    ui.add_space(10.0);
+    super::global_search::show(app, ui);
+    ui.add_space(8.0);
 
     let pages = [
         (Page::Processes, ic::PROCESSES, "Processes", "Every running app and background process with its CPU, memory, disk and GPU use. End, suspend or slow down any of them."),

@@ -77,8 +77,8 @@ pub fn definitions(cjk: bool) -> FontDefinitions {
     let mut semi = Vec::new();
     let mut disp = Vec::new();
     if let Some(v) = &var {
-        d.font_data.insert("var-text".into(), variable(v, 400.0, 10.5));
-        d.font_data.insert("var-semibold".into(), variable(v, 600.0, 10.5));
+        d.font_data.insert("var-text".into(), variable(v, 490.0, 10.5));
+        d.font_data.insert("var-semibold".into(), variable(v, 660.0, 10.5));
         d.font_data.insert("var-display".into(), variable(v, 600.0, 36.0));
         prop.push("var-text".to_string());
         semi.push("var-semibold".to_string());
