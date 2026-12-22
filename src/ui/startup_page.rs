@@ -168,7 +168,7 @@ fn toggle(app: &mut RustTm, key: &str) {
     if item.machine_wide() && !app.is_admin {
         app.toast(
             format!(
-                "{} is a startup item for all users. Changing it needs administrator rights (Settings → Restart as administrator).",
+                "{} is a startup item for all users. Changing it needs administrator rights (Settings → System → Restart as administrator).",
                 item.display
             ),
             true,

@@ -470,7 +470,7 @@ fn clipboard(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi) {
     let area = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - FOOT_H));
     let clips = f.hub.clips;
     if !f.hub.clip_on {
-        empty(cx.p, area, "Clipboard history is off", "Turn it on in RustTM → Settings → Dynamic Island");
+        empty(cx.p, area, "Clipboard history is off", "Turn it on in RustTM's Settings");
         return;
     }
     if clips.is_empty() {

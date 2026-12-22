@@ -280,7 +280,7 @@ pub fn set_enabled(item: &StartupItem, enabled: bool) -> Result<(), String> {
 
 fn map_err(e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::PermissionDenied {
-        "Access denied. Restart RustTM as administrator (Settings → Restart as administrator) to change startup items for all users.".into()
+        "Access denied. Restart RustTM as administrator (Settings → System → Restart as administrator) to change startup items for all users.".into()
     } else {
         e.to_string()
     }

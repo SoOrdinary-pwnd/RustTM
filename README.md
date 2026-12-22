@@ -89,7 +89,7 @@
 
 ### Look and feel
 
-- 15 themes (gradients, glass, Windows 11 Mica, pure black), accent colour, roundness, transparency, text size and UI scale
+- 15 themes (gradients, glass, Windows 11 Mica, pure black), accent colour, corner roundness and transparency
 - The dock, Start menu, island and menus follow the theme
 - "Reduce motion" turns the animations off
 
@@ -118,7 +118,7 @@ RustTM installs for your user account (`%LOCALAPPDATA%\Programs\RustTM`).
 
 ## Updates
 
-**Automatic updates are off, and only you can turn them on:** Settings → Updates → *Update RustTM automatically*.
+**Automatic updates are off, and only you can turn them on:** Settings → System → Updates → *Update RustTM automatically*.
 
 - Turned on, RustTM looks at this repository's [latest release](https://github.com/SoOrdinary-pwnd/RustTM/releases/latest) once a day, downloads a newer `RustTM-Setup.exe` and installs it the next time you open RustTM. A download is only used when its size and SHA-256 match what GitHub lists for it.
 - Turned off, RustTM never contacts GitHub by itself. **Check now** looks once.
@@ -126,7 +126,7 @@ RustTM installs for your user account (`%LOCALAPPDATA%\Programs\RustTM`).
 
 ## Uninstall
 
-In RustTM: **Settings → About → Delete RustTM → Delete everything…**. A window lists what goes away and asks you to confirm; tick the box there to keep your settings.
+In RustTM: **Settings → System → Reset & delete → Delete everything…**. A window lists what goes away and asks you to confirm; tick the box there to keep your settings.
 
 Or in Windows: **Settings → Apps → Installed apps → RustTM → Uninstall** (or run the installer again and choose **Uninstall…**).
 

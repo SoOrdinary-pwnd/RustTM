@@ -203,14 +203,11 @@ pub struct RustTm {
 /// Animations stop after this long without mouse / keyboard input.
 const IDLE_AFTER: Duration = Duration::from_secs(20);
 
-/// For the island's settings, which are drawn by `companion::settings`.
-pub(crate) fn settings_title(ui: &mut egui::Ui, title: &str) -> egui::Response {
-    settings_page::title_label(ui, title)
-}
-
-pub(crate) fn settings_jump(ui: &mut egui::Ui, title: &str) {
-    settings_page::jumped(ui, title);
-}
+// For the settings of the island and dock, which are drawn by `companion::settings`.
+pub(crate) use settings_page::{
+    card_tip as settings_card, row_text as settings_row_text, row_tip as settings_row, sep as settings_sep,
+    toggle_row_tip as settings_toggle,
+};
 
 impl RustTm {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -562,7 +559,7 @@ impl eframe::App for RustTm {
     /// new data sample): data, Gaming Mode, settings and the hotkey keep working without drawing.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(v) = crate::sys::update::tick(ctx, self.settings.auto_update) {
-            self.toast(format!("RustTM {v} is ready. It is installed the next time you open RustTM (or now, in Settings → Updates)."), false);
+            self.toast(format!("RustTM {v} is ready. It is installed the next time you open RustTM (or now, in Settings → System → Updates)."), false);
         }
         // Minimised: nothing of the window is needed until it comes back.
         let away = ctx.input(|i| i.viewport().minimized.unwrap_or(false));

@@ -61,12 +61,10 @@ pub fn run() {
     host::run();
 }
 
-/// Settings UI for the island / mini monitor / background mode, shown inside
-/// the main app's Settings page. Settings are stored by the companion itself
-/// (`%APPDATA%\RustTM\companion.toml`) and reach a running companion at once.
-pub fn settings_ui(ui: &mut egui::Ui) {
-    settings::ui(ui);
-}
+/// The options of the island, dock and mini monitor, shown on tabs of the main app's Settings
+/// page. They are stored by the companion itself (`%APPDATA%\RustTM\companion.toml`) and reach
+/// a running companion at once.
+pub use settings::{Part as SettingsPart, ui as settings_ui, wants_picker};
 
 /// Call once when the main window starts: launches the companion if "Keep running in the
 /// background" is on and it isn't running yet. Cheap (a mutex check) when it already runs.

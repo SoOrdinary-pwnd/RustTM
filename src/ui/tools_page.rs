@@ -798,7 +798,7 @@ fn integration_card(app: &mut RustTm, st: &mut State, ui: &mut Ui) {
         ui,
         "Taskbar menu → “Task Manager” opens RustTM",
         "Right-click the taskbar → Task Manager, Ctrl+Shift+Esc and Ctrl+Alt+Del open RustTM instead of Windows Task Manager.",
-        "This is the Task Manager replacement (Settings → Task Manager replacement). It's the only built-in item in \
+        "This is the Task Manager replacement (Settings → System → Task Manager replacement). It's the only built-in item in \
          Windows 11's taskbar menu that can open another app, and it's fully reversible.",
         |ui| {
             if ui.button("Set up in Settings").on_hover_text("Turn it on or off in Settings.").clicked() {

@@ -70,7 +70,93 @@ pub(super) fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) 
 
 /// Heading of the card that holds the Task Manager switch.
 pub(super) const TASKMGR_CARD: &str = "Task Manager replacement";
-pub(super) const ISLAND_CARD: &str = "Dynamic Island, mini monitor & background";
+pub(super) const ISLAND_CARD: &str = "Dynamic Island";
+
+/// The tabs of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tab {
+    General,
+    Appearance,
+    Island,
+    Dock,
+    Mini,
+    Gaming,
+    System,
+}
+
+impl Tab {
+    const ALL: [Tab; 7] = [Tab::General, Tab::Appearance, Tab::Island, Tab::Dock, Tab::Mini, Tab::Gaming, Tab::System];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Tab::General => "General",
+            Tab::Appearance => "Appearance",
+            Tab::Island => "Dynamic Island",
+            Tab::Dock => "Dock",
+            Tab::Mini => "Mini monitor",
+            Tab::Gaming => "Gaming",
+            Tab::System => "System",
+        }
+    }
+}
+
+/// Every card with the settings in it: what the search needs to open the right tab.
+const CARDS: &[(Tab, &str, &[&str])] = &[
+    (Tab::General, "Behaviour", &["Start page", "Ask before ending a task", "Always on top"]),
+    (
+        Tab::General,
+        "Startup & background",
+        &["Start RustTM with Windows", "Keep running in the background", "Start the island and dock with Windows"],
+    ),
+    (
+        Tab::General,
+        "Monitoring",
+        &["Update speed", "Hide virtual network adapters", "Warn me when CPU or memory stays overloaded"],
+    ),
+    (Tab::Appearance, "Theme & colours", &["Theme", "Accent colour", "Transparency", "Corner roundness"]),
+    (Tab::Appearance, "Layout & motion", &["Compact layout", "Animated background", "Reduce motion"]),
+    (
+        Tab::Island,
+        ISLAND_CARD,
+        &[
+            "Show the Dynamic Island",
+            "Attach to the screen edge",
+            "Vertical when docked to a side",
+            "Show CPU / GPU usage",
+            "Show the power button",
+        ],
+    ),
+    (Tab::Island, "Games & full screen", &["Stay on top of games"]),
+    (Tab::Island, "Time & date", &["Clock format", "Date format", "Show the date", "Show seconds"]),
+    (Tab::Island, "Weather", &["Show weather", "City", "Units"]),
+    (Tab::Island, "Music & lyrics", &["Show lyrics", "Lines shown"]),
+    (Tab::Island, "Search & clipboard", &["Search shortcut", "Clipboard history"]),
+    (Tab::Island, "App shortcuts", &[]),
+    (Tab::Dock, "Dock", &["Use the dock instead of the taskbar", "Hide the dock automatically", "Icon size"]),
+    (Tab::Dock, "Apps & buttons", &["Show in the dock", "Pinned apps"]),
+    (Tab::Dock, "Start menu", &["RustTM's Start menu", "The Windows key opens it"]),
+    (Tab::Dock, "Dock animations", &["Magnify icons", "Genie animation"]),
+    (Tab::Mini, "Mini monitor", &["Show the mini monitor"]),
+    (
+        Tab::Gaming,
+        "Gaming Mode",
+        &["Start Gaming Mode automatically", "Stats overlay while gaming", "Gaming Mode hotkey"],
+    ),
+    (Tab::System, "Administrator rights", &["Always open as administrator (Recommended)"]),
+    (Tab::System, TASKMGR_CARD, &["Open RustTM instead of Task Manager"]),
+    (Tab::System, "Updates", &["Update RustTM automatically"]),
+    (Tab::System, "About", &["Settings folder"]),
+    (Tab::System, "Reset & delete", &["Reset to defaults", "Delete RustTM"]),
+];
+
+/// The tab with this card or setting.
+pub(super) fn tab_of(title: &str) -> Option<Tab> {
+    CARDS.iter().find(|c| c.1 == title || c.2.contains(&title)).map(|c| c.0)
+}
+
+fn tab_id() -> egui::Id {
+    egui::Id::unique("settings-tab")
+}
 
 /// A setting to scroll to: asked for when, first shown when, and the frame it was last found in
 /// (some titles appear twice: the first one counts).
@@ -89,6 +175,9 @@ fn jump_id() -> egui::Id {
 /// Scroll to the card or setting titled `title` when its page is next shown, and point it out.
 pub(super) fn jump_to(ctx: &egui::Context, title: &'static str) {
     let asked = ctx.input(|i| i.time);
+    if let Some(t) = tab_of(title) {
+        ctx.data_mut(|d| d.insert_temp(tab_id(), t));
+    }
     ctx.data_mut(|d| d.insert_temp(jump_id(), Jump { title, asked, since: None, frame: 0 }));
     ctx.request_repaint();
 }
@@ -137,7 +226,7 @@ pub(crate) fn title_label(ui: &mut Ui, title: &str) -> Response {
 }
 
 /// A card whose heading has an ⓘ explanation.
-pub(super) fn card_tip<R>(ui: &mut Ui, title: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn card_tip<R>(ui: &mut Ui, title: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let glow = jumped(ui, title);
     ui.add_space(8.0);
     if !title.is_empty() {
@@ -167,7 +256,7 @@ pub(super) fn card_tip<R>(ui: &mut Ui, title: &str, tip: &str, add: impl FnOnce(
 }
 
 /// Title (with its explanation on hover and an ⓘ) + optional grey description.
-fn row_text(ui: &mut Ui, title: &str, desc: &str, tip: &str) {
+pub(crate) fn row_text(ui: &mut Ui, title: &str, desc: &str, tip: &str) {
     ui.horizontal(|ui| {
         let r = title_label(ui, title);
         if !tip.is_empty() {
@@ -186,7 +275,7 @@ pub(super) fn row<R>(ui: &mut Ui, title: &str, desc: &str, add: impl FnOnce(&mut
 }
 
 /// `row` with a hover explanation.
-pub(super) fn row_tip<R>(ui: &mut Ui, title: &str, desc: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn row_tip<R>(ui: &mut Ui, title: &str, desc: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let mut out = None;
     ui.horizontal(|ui| {
         let w = ui.available_width();
@@ -212,7 +301,7 @@ pub(super) fn row_below_tip<R>(ui: &mut Ui, title: &str, desc: &str, tip: &str, 
     ui.horizontal_wrapped(add).inner
 }
 
-pub(super) fn sep(ui: &mut Ui) {
+pub(crate) fn sep(ui: &mut Ui) {
     ui.add_space(3.0);
     let r = ui.available_rect_before_wrap();
     let y = r.top();
@@ -227,7 +316,7 @@ pub(super) fn toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool)
 }
 
 /// `toggle_row` with a hover explanation (on the title, the ⓘ and the switch).
-pub(super) fn toggle_row_tip(ui: &mut Ui, title: &str, desc: &str, tip: &str, value: &mut bool) -> bool {
+pub(crate) fn toggle_row_tip(ui: &mut Ui, title: &str, desc: &str, tip: &str, value: &mut bool) -> bool {
     row_tip(ui, title, desc, tip, |ui| {
         let r = toggle(ui, value);
         let changed = r.changed();
@@ -434,412 +523,391 @@ fn tm_run(app: &RustTm, action: Action) {
     });
 }
 
+/// What was changed on the page this frame.
+#[derive(Default)]
+struct Changes {
+    any: bool,
+    /// Also how the window looks.
+    theme: bool,
+}
+
 pub fn show(app: &mut RustTm, ui: &mut Ui) {
-    ui.horizontal(|ui| util::page_title(ui, "Settings", "Everything here is saved automatically to %APPDATA%\\RustTM\\settings.toml. Hover any option to see what it does."));
-    ui.label(RichText::new("Changes are saved automatically.").small().weak());
-    ui.add_space(4.0);
-    egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
+    if crate::companion::wants_picker() {
+        jump_to(ui.ctx(), "App shortcuts");
+    }
+    ui.horizontal(|ui| util::page_title(ui, "Settings", "Everything here is saved automatically to %APPDATA%\\RustTM. Hover any option to see what it does."));
+    let mut tab = ui.data(|d| d.get_temp::<Tab>(tab_id())).unwrap_or(Tab::General);
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        for t in Tab::ALL {
+            if choice(ui, tab == t, t.name(), "") {
+                tab = t;
+                ui.data_mut(|d| d.insert_temp(tab_id(), t));
+            }
+        }
+    });
+    ui.add_space(2.0);
+    // Each tab keeps its own scroll position.
+    egui::ScrollArea::vertical().id_salt(("settings", tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
         // Keep a right margin so cards don't touch the window edge.
         ui.set_max_width((ui.available_width() - 18.0).min(1000.0));
-        let mut theme_changed = false;
-        let mut changed = false;
-
-        // ---------- Appearance ----------
-        card_tip(ui, "Appearance", "How RustTM looks. None of these change how much CPU or GPU RustTM uses, except Animated background.", |ui| {
-            row_text(
-                ui,
-                "Theme",
-                "Pick a look. Gradient themes show through the panels (see Transparency).",
-                "Colours of the whole window. System follows Windows' light / dark mode. Windows Mica lets the real Windows 11 backdrop show through (needs a restart of RustTM).",
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                for t in ThemeChoice::ALL {
-                    if theme_tile(ui, t, app.settings.theme == t).clicked() && app.settings.theme != t {
-                        app.settings.theme = t;
-                        theme_changed = true;
-                    }
-                }
-            });
-            ui.add_space(6.0);
-            sep(ui);
-            row_below_tip(
-                ui,
-                "Accent colour",
-                "Used for selections, switches and highlights.",
-                "The highlight colour for selected rows, switches, sliders and links. Changing it costs nothing: it's just a different colour, it doesn't make RustTM use more GPU.",
-                |ui| {
-                    theme_changed |= accent_picker(ui, &mut app.settings);
-                },
-            );
-            sep(ui);
-            row_tip(ui, "Corner roundness", "", "How rounded cards, buttons and menus are. 0 px = square corners like classic Windows; 8 px = Windows 11.", |ui| {
-                theme_changed |= widgets::slider_f32(ui, &mut app.settings.corner_radius, 0.0..=14.0, 1.0, &|v| format!("{v:.0} px")).changed();
-            });
-            sep(ui);
-            row_tip(
-                ui,
-                "Transparency",
-                "How much of the theme background shows through panels.",
-                "0 % = solid panels. Higher values let the theme's gradient colours shine through the sidebar and cards (a glass look). Pure Black and Graphite stay mostly solid.",
-                |ui| {
-                    let mut pct = app.settings.transparency * 100.0;
-                    if widgets::slider_f32(ui, &mut pct, 0.0..=100.0, 5.0, &|v| format!("{v:.0} %")).changed() {
-                        app.settings.transparency = pct / 100.0;
-                        theme_changed = true;
-                    }
-                },
-            );
-            sep(ui);
-            row_tip(
-                ui,
-                "UI scale",
-                "Applied when you release the slider.",
-                "Zooms the whole RustTM window (text, icons and spacing) on top of Windows' display scaling. 100 % = Windows' own size.",
-                |ui| {
-                    let mut pct = app.settings.ui_scale * 100.0;
-                    let r = widgets::slider_f32(ui, &mut pct, 80.0..=160.0, 5.0, &|v| format!("{v:.0} %"));
-                    if r.changed() {
-                        app.settings.ui_scale = pct / 100.0;
-                        changed = true;
-                    }
-                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                        theme_changed = true;
-                    }
-                },
-            );
-            sep(ui);
-            row_tip(
-                ui,
-                "Text size",
-                "Applied when you release the slider.",
-                "Size of normal text. 14 pt is the Windows 11 default; captions, headings and titles scale with it.",
-                |ui| {
-                    let r = widgets::slider_f32(ui, &mut app.settings.font_size, 11.0..=17.0, 0.5, &|v| format!("{v:.1} pt"));
-                    changed |= r.changed();
-                    if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                        theme_changed = true;
-                    }
-                },
-            );
-            sep(ui);
-            theme_changed |= toggle_row_tip(
-                ui,
-                "Compact layout",
-                "Smaller rows and spacing, fits more on screen.",
-                "Shorter table rows and tighter spacing everywhere, so more processes fit on screen.",
-                &mut app.settings.compact,
-            );
-            sep(ui);
-            theme_changed |= toggle_row_tip(
-                ui,
-                "Animated background",
-                "Slowly moving colours on gradient themes.",
-                "The coloured blobs of gradient themes drift slowly. This redraws the window up to 30 times a second while RustTM is in front and you're using it, so it uses a little GPU. It stops by itself when RustTM is in the background.",
-                &mut app.settings.animated_background,
-            );
-        });
-
-        // ---------- Behaviour ----------
-        card_tip(ui, "Behaviour", "How RustTM behaves while you use it.", |ui| {
-            row_tip(ui, "Start page", "Page shown when RustTM opens.", "The page RustTM shows first when you open it.", |ui| {
-                let cur = START_PAGES.iter().find(|(k, _)| *k == app.settings.start_page).map(|p| p.1).unwrap_or("Processes");
-                egui::ComboBox::from_id_salt("start_page").selected_text(cur).width(160.0).show_ui(ui, |ui| {
-                    for (k, label) in START_PAGES {
-                        if ui.selectable_label(app.settings.start_page == *k, *label).clicked() {
-                            app.settings.start_page = (*k).to_string();
-                            changed = true;
-                        }
-                    }
-                });
-            });
-            sep(ui);
-            changed |= toggle_row_tip(
-                ui,
-                "Ask before ending a task",
-                "Show a confirmation before ending a single process.",
-                "Ending a task closes the program immediately; anything unsaved in it is lost. With this on, RustTM asks first. Ending a whole app group or a process tree always asks.",
-                &mut app.settings.confirm_end_task,
-            );
-            sep(ui);
-            changed |= toggle_row_tip(
-                ui,
-                "Always on top",
-                "Keep the RustTM window above other windows.",
-                "RustTM stays visible above every other window, even when you click somewhere else.",
-                &mut app.settings.always_on_top,
-            );
-            sep(ui);
-            changed |= toggle_row_tip(
-                ui,
-                "Warn me when CPU or memory stays overloaded",
-                "Shows an alert with the apps responsible when usage stays very high.",
-                "If the CPU stays at 90 % or more, or memory at 95 % or more, for 10 seconds, RustTM pops up a small alert listing the apps using the most, with buttons to end them or put them in efficiency mode.",
-                &mut app.settings.overload_alerts,
-            );
-            sep(ui);
-            let mut reduce = !app.settings.smooth_animations;
-            if toggle_row_tip(
-                ui,
-                "Reduce motion",
-                "Turn off smooth chart scrolling and UI animations.",
-                "Charts jump to each new value instead of gliding, rainbows stop flowing and menus appear instantly. RustTM then only redraws once per update, which uses the least GPU.",
-                &mut reduce,
-            ) {
-                app.settings.smooth_animations = !reduce;
-                theme_changed = true;
+        use crate::companion::{SettingsPart as Part, settings_ui};
+        let mut c = Changes::default();
+        match tab {
+            Tab::General => c = general(app, ui),
+            Tab::Appearance => c = appearance(app, ui),
+            Tab::Island => settings_ui(ui, Part::Island),
+            Tab::Dock => settings_ui(ui, Part::Dock),
+            Tab::Mini => {
+                settings_ui(ui, Part::Mini);
+                mini_window(app, ui);
             }
-            sep(ui);
-            let mut auto = autostart_enabled();
-            if toggle_row_tip(
-                ui,
-                "Start with Windows",
-                "Open RustTM minimized when you sign in.",
-                "Adds RustTM to your startup apps (HKCU\\...\\Run), so it starts every time you sign in — minimized to the taskbar, without taking the focus. You can also turn this off on the Startup apps page.",
-                &mut auto,
-            ) && let Err(e) = set_autostart(auto)
-            {
-                app.toast(e, true);
-            }
-        });
-
-        // ---------- Dynamic Island, mini monitor & background ----------
-        card_tip(
-            ui,
-            ISLAND_CARD,
-            "These run in a separate, light RustTM background process (tray icon), so they keep working after you close this window — and closing this window frees its memory and GPU.",
-            |ui| {
-                row_tip(
-                    ui,
-                    "Mini monitor",
-                    "Small always-on-top CPU / GPU / RAM monitor.",
-                    "Shrink RustTM to a small always-on-top CPU/GPU/RAM monitor. This window closes; reopen it from the mini monitor or the tray icon.",
-                    |ui| {
-                        if ui.button(util::itext(util::ic::MINI, "Open mini monitor")).clicked() {
-                            let ctx = ui.ctx().clone();
-                            app.open_mini_monitor(&ctx);
-                        }
-                    },
-                );
-                sep(ui);
-                row_tip(
-                    ui,
-                    "Dynamic Island",
-                    "Pill at the top centre of the screen: music, lyrics, time, weather, CPU / GPU.",
-                    "A small transparent pill at the top middle of your screen with the song playing in Spotify (album art and lyrics when available), the time, weather and CPU / GPU usage, plus buttons to open RustTM and Claude.",
-                    |ui| {
-                        if ui
-                            .button(util::itext(util::ic::ISLAND, "Show / hide now"))
-                            .on_hover_text("Show the Dynamic Island, or hide it if it's showing.")
-                            .clicked()
-                        {
-                            app.toggle_island();
-                        }
-                    },
-                );
-                sep(ui);
-                crate::companion::settings_ui(ui);
-            },
-        );
-
-        // ---------- Performance ----------
-        card_tip(ui, "Performance", "How hard RustTM itself works to keep the numbers fresh.", |ui| {
-            row_below_tip(
-                ui,
-                "Update speed",
-                "How often data is refreshed. Faster uses more CPU.",
-                "How often RustTM reads all processes and sensors. Every reading costs a little CPU, so Slow (2 s) is the lightest and Fast (0.5 s) the most responsive. Normal (1 s) matches Task Manager.",
-                |ui| {
-                    for (label, ms, tip) in [
-                        ("Slow", 2000u64, "Update every 2 seconds: lightest on the CPU."),
-                        ("Normal", 1000, "Update every second, like Task Manager."),
-                        ("Fast", 500, "Update twice a second: snappier charts, a bit more CPU."),
-                    ] {
-                        if choice(ui, app.settings.refresh_ms == ms, label, tip) {
-                            app.settings.refresh_ms = ms;
-                            changed = true;
-                        }
-                    }
-                    ui.add_space(8.0);
-                    let mut ms = app.settings.refresh_ms as f64;
-                    if widgets::slider(ui, &mut ms, 250.0..=5000.0, 50.0, true, &|v| format!("{v:.0} ms"))
-                        .on_hover_text("Exact update interval, from 250 ms to 5 s.")
-                        .changed()
-                    {
-                        app.settings.refresh_ms = ms.round() as u64;
-                        changed = true;
-                    }
-                },
-            );
-            sep(ui);
-            changed |= toggle_row_tip(
-                ui,
-                "Hide virtual network adapters",
-                "Hyper-V, VirtualBox, VPN and similar adapters are hidden on the Performance page.",
-                "Virtual adapters belong to VPNs, virtual machines and WSL. They rarely carry your real traffic, so hiding them keeps the Performance page tidy. Nothing is disabled.",
-                &mut app.settings.hide_virtual_adapters,
-            );
-        });
-
-        // ---------- Gaming ----------
-        card_tip(ui, "Gaming", "Shortcuts to the most used Gaming Mode options. Everything else is on the Gaming Mode page.", |ui| {
-            let g = &mut app.settings.gaming;
-            changed |= toggle_row_tip(
-                ui,
-                "Start Gaming Mode automatically",
-                "When a game is in the foreground.",
-                "When a game from your list (or a popular game RustTM knows) comes to the front, Gaming Mode switches on by itself and switches off when the game closes.",
-                &mut g.auto_detect,
-            );
-            sep(ui);
-            changed |= toggle_row_tip(
-                ui,
-                "Stats overlay while gaming",
-                "Small always-on-top window with CPU / GPU / RAM.",
-                "While Gaming Mode runs, a small box in a corner of the screen shows CPU, GPU, temperature and memory, on top of borderless / windowed games.",
-                &mut g.show_overlay,
-            );
-            sep(ui);
-            let hk_desc = format!("Press {} in a game to toggle Gaming Mode for it.", g.hotkey);
-            changed |= toggle_row_tip(
-                ui,
-                "Gaming Mode hotkey",
-                &hk_desc,
-                "A keyboard shortcut that works even while you're in the game: it starts Gaming Mode for the app in front, or stops it.",
-                &mut g.hotkey_enabled,
-            );
-            sep(ui);
-            row(ui, "More Gaming Mode options", "", |ui| {
-                if ui.button(util::itext(util::ic::GAMING, "Open Gaming Mode")).on_hover_text("Go to the Gaming Mode page.").clicked() {
-                    app.page = Page::Gaming;
-                }
-            });
-        });
-
-        // ---------- Tools ----------
-        card_tip(ui, "Tools", "Extra utilities: find out which app is locking a file or folder, open or clean temp folders, and Windows integration (taskbar and desktop right-click menus).", |ui| {
-            row(ui, "File locks, temp folders and Windows integration", "", |ui| {
-                if ui
-                    .button(util::itext(util::ic::TOOLS, "Open Tools"))
-                    .on_hover_text("Go to the Tools page: find what's locking a file, open %TEMP%, add RustTM to the desktop and taskbar menus.")
-                    .clicked()
-                {
-                    app.page = Page::Tools;
-                }
-            });
-        });
-
-        // ---------- Task Manager replacement ----------
-        card_tip(
-            ui,
-            TASKMGR_CARD,
-            "Makes Windows open RustTM wherever it would open Task Manager. Fully reversible.",
-            |ui| taskmgr_card(app, ui),
-        );
-
-        // ---------- Updates ----------
-        card_tip(ui, "Updates", "New versions come from RustTM's own page on GitHub.", |ui| changed |= updates_card(app, ui));
-
-        // ---------- Permissions ----------
-        card_tip(ui, "Permissions", "Windows protects system processes and services. Managing them needs administrator rights.", |ui| {
-            admin_card(app, ui);
-            sep(ui);
-            if app.is_admin {
-                row(ui, "Running as administrator", "Every process and service can be managed.", |ui| {
-                    ui.label(RichText::new(util::itext(util::ic::SHIELD, "Elevated")).color(ui.visuals().hyperlink_color));
-                });
-            } else {
-                row(ui, "Running as a normal user", "Some system processes and services can't be changed.", |ui| {
-                    if ui
-                        .button(util::itext(util::ic::SHIELD, "Restart as administrator"))
-                        .on_hover_text("Restarts RustTM with administrator rights (Windows asks for permission). Needed to end, suspend or change system processes and to start / stop most services.")
-                        .clicked()
-                    {
-                        // Restore anything Gaming Mode changed before handing over.
-                        app.gaming.deactivate();
-                        app.settings.save();
-                        // With the "always as administrator" task this needs no prompt.
-                        let via_task = app.settings.always_admin
-                            && crate::sys::admin_task::launch(&["--elevated".to_string()]);
-                        if via_task || winutil::relaunch_as_admin() {
-                            std::process::exit(0);
-                        } else {
-                            app.toast("Elevation was cancelled.", true);
-                        }
-                    }
-                });
-            }
-        });
-
-        // ---------- About ----------
-        card(ui, "About", |ui| {
-            row(
-                ui,
-                &format!("RustTM {}", env!("CARGO_PKG_VERSION")),
-                "Built from source, MIT licensed. No telemetry.",
-                |_| {},
-            );
-            sep(ui);
-            row(ui, "Settings folder", "%APPDATA%\\RustTM", |ui| {
-                if ui
-                    .button(util::itext(util::ic::FOLDER, "Open folder"))
-                    .on_hover_text("Opens the folder with settings.toml and the 7-day usage history in Explorer.")
-                    .clicked()
-                    && let Some(d) = crate::settings::dir()
-                {
-                    let _ = std::fs::create_dir_all(&d);
-                    winutil::open_target(&d.to_string_lossy());
-                }
-            });
-            sep(ui);
-            let confirm_id = egui::Id::unique("settings_reset_confirm");
-            let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
-            row(ui, "Reset to defaults", "Appearance and behaviour go back to default. Your game lists are kept.", |ui| {
-                if confirming {
-                    if ui.button("Cancel").clicked() {
-                        ui.data_mut(|d| d.insert_temp(confirm_id, false));
-                    }
-                    if ui.button(RichText::new("Reset").color(ui.visuals().error_fg_color)).clicked() {
-                        let old = app.settings.gaming.clone();
-                        app.settings = Settings::default();
-                        let g = &mut app.settings.gaming;
-                        g.games = old.games;
-                        g.throttle = old.throttle;
-                        g.suspend = old.suspend;
-                        g.never_auto = old.never_auto;
-                        ui.data_mut(|d| d.insert_temp(confirm_id, false));
-                        theme_changed = true;
-                        app.toast("Settings reset to defaults.", false);
-                    }
-                } else if ui.button("Reset…").on_hover_text("Puts every setting back to its default (asks again first). Your game lists are kept.").clicked() {
-                    ui.data_mut(|d| d.insert_temp(confirm_id, true));
-                }
-            });
-            sep(ui);
-            row(ui, "Delete RustTM", "Removes the app and everything it set up on this PC. A window asks you to confirm first.", |ui| {
-                let red = ui.visuals().error_fg_color;
-                if ui
-                    .button(RichText::new("Delete everything…").color(red))
-                    .on_hover_text("Shows what will be removed and asks again before anything happens.")
-                    .clicked()
-                {
-                    let now = ui.input(|i| i.time);
-                    ui.data_mut(|d| d.insert_temp(remove_id(), Remove { asked: now, keep: false }));
-                }
-            });
-        });
+            Tab::Gaming => c = gaming(app, ui),
+            Tab::System => c = system(app, ui),
+        }
         ui.add_space(16.0);
-
-        if changed || theme_changed {
+        if c.any || c.theme {
             app.mark_settings_dirty();
         }
-        if theme_changed {
+        if c.theme {
             app.force_theme();
         }
     });
     let ctx = ui.ctx().clone();
     remove_dialog(app, &ctx);
+}
+
+fn general(app: &mut RustTm, ui: &mut Ui) -> Changes {
+    let mut changed = false;
+    card_tip(ui, "Behaviour", "How RustTM behaves while you use it.", |ui| {
+        row_tip(ui, "Start page", "Page shown when RustTM opens.", "The page RustTM shows first when you open it.", |ui| {
+            let cur = START_PAGES.iter().find(|(k, _)| *k == app.settings.start_page).map(|p| p.1).unwrap_or("Processes");
+            egui::ComboBox::from_id_salt("start_page").selected_text(cur).width(160.0).show_ui(ui, |ui| {
+                for (k, label) in START_PAGES {
+                    if ui.selectable_label(app.settings.start_page == *k, *label).clicked() {
+                        app.settings.start_page = (*k).to_string();
+                        changed = true;
+                    }
+                }
+            });
+        });
+        sep(ui);
+        changed |= toggle_row_tip(
+            ui,
+            "Ask before ending a task",
+            "Show a confirmation before ending a single process.",
+            "Ending a task closes the program immediately; anything unsaved in it is lost. With this on, RustTM asks first. Ending a whole app group or a process tree always asks.",
+            &mut app.settings.confirm_end_task,
+        );
+        sep(ui);
+        changed |= toggle_row_tip(
+            ui,
+            "Always on top",
+            "Keep the RustTM window above other windows.",
+            "RustTM stays visible above every other window, even when you click somewhere else.",
+            &mut app.settings.always_on_top,
+        );
+    });
+
+    card_tip(ui, "Startup & background", "What starts when you sign in, and what stays when you close the RustTM window. The island, dock, mini monitor and tray icon run in a separate, light process.", |ui| {
+        let mut auto = autostart_enabled();
+        if toggle_row_tip(
+            ui,
+            "Start RustTM with Windows",
+            "Opens the RustTM window, minimized, when you sign in.",
+            "Adds RustTM to your startup apps (HKCU\\...\\Run), so it starts every time you sign in — minimized to the taskbar, without taking the focus. You can also turn this off on the Startup apps page.",
+            &mut auto,
+        ) && let Err(e) = set_autostart(auto)
+        {
+            app.toast(e, true);
+        }
+        sep(ui);
+        crate::companion::settings_ui(ui, crate::companion::SettingsPart::Startup);
+    });
+
+    card_tip(ui, "Monitoring", "How RustTM reads and shows what your PC is doing.", |ui| {
+        row_below_tip(
+            ui,
+            "Update speed",
+            "How often data is refreshed. Faster uses more CPU.",
+            "How often RustTM reads all processes and sensors. Every reading costs a little CPU, so Slow (2 s) is the lightest and Fast (0.5 s) the most responsive. Normal (1 s) matches Task Manager.",
+            |ui| {
+                for (label, ms, tip) in [
+                    ("Slow", 2000u64, "Update every 2 seconds: lightest on the CPU."),
+                    ("Normal", 1000, "Update every second, like Task Manager."),
+                    ("Fast", 500, "Update twice a second: snappier charts, a bit more CPU."),
+                ] {
+                    if choice(ui, app.settings.refresh_ms == ms, label, tip) {
+                        app.settings.refresh_ms = ms;
+                        changed = true;
+                    }
+                }
+                ui.add_space(8.0);
+                let mut ms = app.settings.refresh_ms as f64;
+                if widgets::slider(ui, &mut ms, 250.0..=5000.0, 50.0, true, &|v| format!("{v:.0} ms"))
+                    .on_hover_text("Exact update interval, from 250 ms to 5 s.")
+                    .changed()
+                {
+                    app.settings.refresh_ms = ms.round() as u64;
+                    changed = true;
+                }
+            },
+        );
+        sep(ui);
+        changed |= toggle_row_tip(
+            ui,
+            "Hide virtual network adapters",
+            "Hyper-V, VirtualBox, VPN and similar adapters are hidden on the Performance page.",
+            "Virtual adapters belong to VPNs, virtual machines and WSL. They rarely carry your real traffic, so hiding them keeps the Performance page tidy. Nothing is disabled.",
+            &mut app.settings.hide_virtual_adapters,
+        );
+        sep(ui);
+        changed |= toggle_row_tip(
+            ui,
+            "Warn me when CPU or memory stays overloaded",
+            "Shows an alert with the apps responsible when usage stays very high.",
+            "If the CPU stays at 90 % or more, or memory at 95 % or more, for 10 seconds, RustTM pops up a small alert listing the apps using the most, with buttons to end them or put them in efficiency mode.",
+            &mut app.settings.overload_alerts,
+        );
+    });
+    Changes { any: changed, theme: false }
+}
+
+fn appearance(app: &mut RustTm, ui: &mut Ui) -> Changes {
+    let mut theme_changed = false;
+    card_tip(ui, "Theme & colours", "How RustTM looks. The island, dock and menus follow it. None of these change how much CPU or GPU RustTM uses.", |ui| {
+        row_text(
+            ui,
+            "Theme",
+            "Pick a look. Gradient themes show through the panels (see Transparency).",
+            "Colours of the whole window. System follows Windows' light / dark mode. Windows Mica lets the real Windows 11 backdrop show through (needs a restart of RustTM).",
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            for t in ThemeChoice::ALL {
+                if theme_tile(ui, t, app.settings.theme == t).clicked() && app.settings.theme != t {
+                    app.settings.theme = t;
+                    theme_changed = true;
+                }
+            }
+        });
+        ui.add_space(6.0);
+        sep(ui);
+        row_below_tip(
+            ui,
+            "Accent colour",
+            "Used for selections, switches and highlights.",
+            "The highlight colour for selected rows, switches, sliders and links. Changing it costs nothing: it's just a different colour, it doesn't make RustTM use more GPU.",
+            |ui| {
+                theme_changed |= accent_picker(ui, &mut app.settings);
+            },
+        );
+        sep(ui);
+        row_tip(
+            ui,
+            "Transparency",
+            "How much of the theme background shows through panels.",
+            "0 % = solid panels. Higher values let the theme's gradient colours shine through the sidebar and cards (a glass look). Pure Black and Graphite stay mostly solid.",
+            |ui| {
+                let mut pct = app.settings.transparency * 100.0;
+                if widgets::slider_f32(ui, &mut pct, 0.0..=100.0, 5.0, &|v| format!("{v:.0} %")).changed() {
+                    app.settings.transparency = pct / 100.0;
+                    theme_changed = true;
+                }
+            },
+        );
+        sep(ui);
+        row_tip(ui, "Corner roundness", "", "How rounded cards, buttons and menus are. 0 px = square corners like classic Windows; 8 px = Windows 11.", |ui| {
+            theme_changed |= widgets::slider_f32(ui, &mut app.settings.corner_radius, 0.0..=14.0, 1.0, &|v| format!("{v:.0} px")).changed();
+        });
+    });
+
+    card_tip(ui, "Layout & motion", "How tight things are, and what moves.", |ui| {
+        theme_changed |= toggle_row_tip(
+            ui,
+            "Compact layout",
+            "Smaller rows and spacing, fits more on screen.",
+            "Shorter table rows and tighter spacing everywhere, so more processes fit on screen.",
+            &mut app.settings.compact,
+        );
+        sep(ui);
+        theme_changed |= toggle_row_tip(
+            ui,
+            "Animated background",
+            "Slowly moving colours on gradient themes.",
+            "The coloured blobs of gradient themes drift slowly. This redraws the window up to 30 times a second while RustTM is in front and you're using it, so it uses a little GPU. It stops by itself when RustTM is in the background.",
+            &mut app.settings.animated_background,
+        );
+        sep(ui);
+        let mut reduce = !app.settings.smooth_animations;
+        if toggle_row_tip(
+            ui,
+            "Reduce motion",
+            "Turn off smooth chart scrolling and UI animations.",
+            "Charts jump to each new value instead of gliding, rainbows stop flowing and menus appear instantly. RustTM then only redraws once per update, which uses the least GPU.",
+            &mut reduce,
+        ) {
+            app.settings.smooth_animations = !reduce;
+            theme_changed = true;
+        }
+    });
+    Changes { any: false, theme: theme_changed }
+}
+
+/// The big window's own way to the mini monitor.
+fn mini_window(app: &mut RustTm, ui: &mut Ui) {
+    card_tip(ui, "Shrink the window", "Swap this window for the small one.", |ui| {
+        row_tip(
+            ui,
+            "Shrink RustTM to the mini monitor",
+            "Opens the mini monitor and closes this window.",
+            "Reopen this window from the mini monitor or the tray icon.",
+            |ui| {
+                if ui.button(util::itext(util::ic::MINI, "Shrink now")).clicked() {
+                    let ctx = ui.ctx().clone();
+                    app.open_mini_monitor(&ctx);
+                }
+            },
+        );
+    });
+}
+
+fn gaming(app: &mut RustTm, ui: &mut Ui) -> Changes {
+    let mut changed = false;
+    card_tip(ui, "Gaming Mode", "The most used Gaming Mode options. Everything else is on the Gaming Mode page.", |ui| {
+        let g = &mut app.settings.gaming;
+        changed |= toggle_row_tip(
+            ui,
+            "Start Gaming Mode automatically",
+            "When a game is in the foreground.",
+            "When a game from your list (or a popular game RustTM knows) comes to the front, Gaming Mode switches on by itself and switches off when the game closes.",
+            &mut g.auto_detect,
+        );
+        sep(ui);
+        changed |= toggle_row_tip(
+            ui,
+            "Stats overlay while gaming",
+            "Small always-on-top window with CPU / GPU / RAM.",
+            "While Gaming Mode runs, a small box in a corner of the screen shows CPU, GPU, temperature and memory, on top of borderless / windowed games.",
+            &mut g.show_overlay,
+        );
+        sep(ui);
+        let hk_desc = format!("Press {} in a game to toggle Gaming Mode for it.", g.hotkey);
+        changed |= toggle_row_tip(
+            ui,
+            "Gaming Mode hotkey",
+            &hk_desc,
+            "A keyboard shortcut that works even while you're in the game: it starts Gaming Mode for the app in front, or stops it.",
+            &mut g.hotkey_enabled,
+        );
+        sep(ui);
+        row(ui, "More Gaming Mode options", "", |ui| {
+            if ui.button(util::itext(util::ic::GAMING, "Open Gaming Mode")).on_hover_text("Go to the Gaming Mode page.").clicked() {
+                app.page = Page::Gaming;
+            }
+        });
+    });
+    Changes { any: changed, theme: false }
+}
+
+fn system(app: &mut RustTm, ui: &mut Ui) -> Changes {
+    let (mut theme_changed, mut changed) = (false, false);
+    card_tip(ui, "Administrator rights", "Windows protects system processes and services. Managing them needs administrator rights.", |ui| {
+        admin_card(app, ui);
+        sep(ui);
+        if app.is_admin {
+            row(ui, "Running as administrator", "Every process and service can be managed.", |ui| {
+                ui.label(RichText::new(util::itext(util::ic::SHIELD, "Elevated")).color(ui.visuals().hyperlink_color));
+            });
+        } else {
+            row(ui, "Running as a normal user", "Some system processes and services can't be changed.", |ui| {
+                if ui
+                    .button(util::itext(util::ic::SHIELD, "Restart as administrator"))
+                    .on_hover_text("Restarts RustTM with administrator rights (Windows asks for permission). Needed to end, suspend or change system processes and to start / stop most services.")
+                    .clicked()
+                {
+                    // Restore anything Gaming Mode changed before handing over.
+                    app.gaming.deactivate();
+                    app.settings.save();
+                    // With the "always as administrator" task this needs no prompt.
+                    let via_task = app.settings.always_admin
+                        && crate::sys::admin_task::launch(&["--elevated".to_string()]);
+                    if via_task || winutil::relaunch_as_admin() {
+                        std::process::exit(0);
+                    } else {
+                        app.toast("Elevation was cancelled.", true);
+                    }
+                }
+            });
+        }
+    });
+
+    card_tip(ui, TASKMGR_CARD, "Makes Windows open RustTM wherever it would open Task Manager. Fully reversible.", |ui| taskmgr_card(app, ui));
+
+    card_tip(ui, "Updates", "New versions come from RustTM's own page on GitHub.", |ui| changed |= updates_card(app, ui));
+
+    card_tip(ui, "About", "", |ui| {
+        row(
+            ui,
+            &format!("RustTM {}", env!("CARGO_PKG_VERSION")),
+            "Free and open source (MIT). No telemetry.",
+            |_| {},
+        );
+        sep(ui);
+        row(ui, "Settings folder", "%APPDATA%\\RustTM", |ui| {
+            if ui
+                .button(util::itext(util::ic::FOLDER, "Open folder"))
+                .on_hover_text("Opens the folder with settings.toml and the 7-day usage history in Explorer.")
+                .clicked()
+                && let Some(d) = crate::settings::dir()
+            {
+                let _ = std::fs::create_dir_all(&d);
+                winutil::open_target(&d.to_string_lossy());
+            }
+        });
+    });
+
+    card_tip(ui, "Reset & delete", "Both ask again before they do anything.", |ui| {
+        let confirm_id = egui::Id::unique("settings_reset_confirm");
+        let confirming = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
+        row(ui, "Reset to defaults", "General, Appearance and Gaming go back to default. Your game lists, island and dock stay.", |ui| {
+            if confirming {
+                if ui.button("Cancel").clicked() {
+                    ui.data_mut(|d| d.insert_temp(confirm_id, false));
+                }
+                if ui.button(RichText::new("Reset").color(ui.visuals().error_fg_color)).clicked() {
+                    let old = app.settings.gaming.clone();
+                    // Not a matter of taste: these say how RustTM is set up on this PC.
+                    let (admin, auto_update) = (app.settings.always_admin, app.settings.auto_update);
+                    app.settings = Settings { always_admin: admin, auto_update, ..Settings::default() };
+                    let g = &mut app.settings.gaming;
+                    g.games = old.games;
+                    g.throttle = old.throttle;
+                    g.suspend = old.suspend;
+                    g.never_auto = old.never_auto;
+                    ui.data_mut(|d| d.insert_temp(confirm_id, false));
+                    theme_changed = true;
+                    app.toast("Settings reset to defaults.", false);
+                }
+            } else if ui.button("Reset…").on_hover_text("Puts these settings back to their defaults (asks again first).").clicked() {
+                ui.data_mut(|d| d.insert_temp(confirm_id, true));
+            }
+        });
+        sep(ui);
+        row(ui, "Delete RustTM", "Removes the app and everything it set up on this PC. A window asks you to confirm first.", |ui| {
+            let red = ui.visuals().error_fg_color;
+            if ui
+                .button(RichText::new("Delete everything…").color(red))
+                .on_hover_text("Shows what will be removed and asks again before anything happens.")
+                .clicked()
+            {
+                let now = ui.input(|i| i.time);
+                ui.data_mut(|d| d.insert_temp(remove_id(), Remove { asked: now, keep: false }));
+            }
+        });
+    });
+    Changes { any: changed, theme: theme_changed }
 }
 
 /// The open "Delete RustTM?" window.
@@ -1012,33 +1080,18 @@ fn taskmgr_card(app: &mut RustTm, ui: &mut Ui) {
     let st = tm_status();
     let busy = TM_BUSY.load(Ordering::Acquire);
     let (status_text, color) = match (&st.hook, st.outdated) {
-        (Hook::Ours(_), true) => ("Active — installed copy is older than this build", ui.visuals().warn_fg_color),
+        (Hook::Ours(_), true) => ("Active, but an older version", ui.visuals().warn_fg_color),
         (Hook::Ours(_), false) => ("Active", Color32::from_rgb(90, 200, 120)),
         (Hook::Other(_), _) => ("Another program replaces Task Manager", ui.visuals().warn_fg_color),
         (Hook::NotSet, _) => ("Not active", ui.visuals().weak_text_color()),
     };
-    ui.label(
-        RichText::new(
-            "Opens RustTM instead of Windows Task Manager from Ctrl+Shift+Esc, the taskbar right-click menu and Ctrl+Alt+Del. \
-             It's a machine-wide setting, needs administrator permission (a UAC prompt), and is fully reversible. \
-             RustTM is copied to Program Files first, so only administrators can change what opens.",
-        )
-        .small()
-        .weak(),
-    );
-    ui.add_space(6.0);
-    row(ui, "Status", &format!("Installed copy: {}", taskmgr_hook::installed_exe().display()), |ui| {
-        ui.label(RichText::new(status_text).color(color).strong());
-    });
-    sep(ui);
-
     let confirm_id = egui::Id::unique("tm_overwrite_confirm");
     let mut on = matches!(st.hook, Hook::Ours(_));
     let r = row_tip(
         ui,
         "Open RustTM instead of Task Manager",
         "Ctrl+Shift+Esc, taskbar menu, Ctrl+Alt+Del",
-        "When on, everything that would open Windows Task Manager opens RustTM instead. Turn it off to get the normal Task Manager back. Windows asks for administrator permission each time.",
+        "When on, everything that would open Windows Task Manager opens RustTM instead. Turn it off to get the normal Task Manager back. It counts for everybody on this PC, so Windows asks for administrator permission each time. RustTM is copied to Program Files first, so only administrators can change what opens.",
         |ui| ui.add_enabled_ui(!busy, |ui| toggle(ui, &mut on)).inner,
     );
     if r.changed() {
@@ -1070,26 +1123,21 @@ fn taskmgr_card(app: &mut RustTm, ui: &mut Ui) {
         });
     }
     sep(ui);
-    ui.horizontal(|ui| {
-        let can_update = st.installed && !st.running_installed;
-        if ui
-            .add_enabled(can_update && !busy, egui::Button::new("Update installed copy"))
-            .on_hover_text("Copy this build to Program Files (do this after rebuilding RustTM).")
-            .clicked()
+    row(ui, "Status", &format!("Installed copy: {}", taskmgr_hook::installed_exe().display()), |ui| {
+        if busy {
+            ui.label(RichText::new("Waiting for administrator permission…").weak());
+            ui.spinner();
+            return;
+        }
+        // Only when there is something to update.
+        if st.outdated
+            && st.installed
+            && !st.running_installed
+            && ui.button("Update it").on_hover_text("Copies this version to Program Files.").clicked()
         {
             tm_run(app, Action::Update);
         }
-        if ui
-            .add_enabled(matches!(st.hook, Hook::Ours(_)) && !busy, egui::Button::new("Restore Windows Task Manager"))
-            .on_hover_text("Undo the replacement: Ctrl+Shift+Esc opens Windows Task Manager again.")
-            .clicked()
-        {
-            tm_run(app, Action::Uninstall);
-        }
-        if busy {
-            ui.spinner();
-            ui.label(RichText::new("Waiting for administrator permission…").weak());
-        }
+        ui.label(RichText::new(status_text).color(color).strong());
     });
 }
 
@@ -1100,5 +1148,32 @@ impl RustTm {
 
     fn ctx_clone(&self) -> egui::Context {
         self.ctx.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_has_one_place() {
+        let mut seen = std::collections::HashSet::new();
+        for (tab, card, items) in CARDS {
+            assert_eq!(tab_of(card), Some(*tab), "{card}");
+            for t in *items {
+                assert!(seen.insert(*t), "{t} is on two cards");
+                assert_eq!(tab_of(t), Some(*tab), "{t}");
+            }
+        }
+        // Everything the search lists for this page can be opened, and nothing is missing there.
+        let listed: Vec<&str> = crate::ui::global_search::settings_titles().collect();
+        for t in &listed {
+            assert!(tab_of(t).is_some(), "the search knows {t}, the page doesn't");
+        }
+        for (_, card, items) in CARDS {
+            for t in items.iter().chain([card]) {
+                assert!(listed.contains(t), "the search doesn't know {t}");
+            }
+        }
     }
 }

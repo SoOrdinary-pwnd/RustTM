@@ -537,7 +537,7 @@ pub fn legend(ui: &mut Ui, color: Color32, text: &str) -> Response {
 // ---------- typography (Windows 11 type ramp) ----------
 //
 // Caption 12 · Body 14 · Body Strong 14 semibold · Body Large 18 · Subtitle 20 semibold ·
-// Title 28 semibold, all scaled with the "Text size" setting (14 = Windows default).
+// Title 28 semibold, for body text of 14 pt.
 // Semibold is a named font family (Segoe UI Variable at weight 600, or Segoe UI Semibold).
 
 pub const SEMIBOLD: &str = "semibold";

@@ -1,8 +1,5 @@
-//! The companion's options, shown inside RustTM's Settings page. Saved to
+//! The companion's options, shown on the tabs of RustTM's Settings page. Saved to
 //! `%APPDATA%\RustTM\companion.toml`; a running companion is told to reload at once.
-//!
-//! Sections: Island · Music & lyrics · Shortcuts (pick any app for the island's dock) ·
-//! Power button · Weather & clock · Mini monitor · Background & startup.
 
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
@@ -14,7 +11,7 @@ use egui::{Align, Color32, Layout, RichText, Sense, TextureHandle, Ui, vec2};
 use super::apps;
 use super::config::{self, Config, MAX_SHORTCUTS, MiniCorner, Shortcut};
 use crate::sys::companion::{self, Cmd};
-use crate::ui::util;
+use crate::ui::{settings_card as card, settings_row as row, settings_row_text as row_text, settings_sep as sep, settings_toggle as check, util};
 
 const ADD: &str = "\u{E710}";
 const DOWN: &str = "\u{E74B}";
@@ -92,8 +89,6 @@ struct Cached {
     claude_edit: String,
     web_edit: String,
     picker_open: bool,
-    /// The island's "+" tile asked for the picker: bring the Shortcuts section into view.
-    scroll_to_shortcuts: bool,
     search: String,
     worker: Option<Worker>,
     textures: HashMap<String, TextureHandle>,
@@ -106,81 +101,30 @@ fn file_mtime() -> Option<SystemTime> {
     std::fs::metadata(std::path::Path::new(&p).join("RustTM").join("companion.toml")).ok()?.modified().ok()
 }
 
-// ---------------- small widgets (same look as the rest of Settings) ----------------
-
-fn row_text(ui: &mut Ui, title: &str, desc: &str, tip: &str) {
-    ui.horizontal(|ui| {
-        crate::ui::settings_title(ui, title).on_hover_text(tip);
-        util::info_icon(ui, tip);
-    });
-    if !desc.is_empty() {
-        ui.label(RichText::new(desc).small().weak());
-    }
-}
-
-fn row<R>(ui: &mut Ui, title: &str, desc: &str, tip: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let mut out = None;
-    ui.horizontal(|ui| {
-        let w = ui.available_width();
-        ui.vertical(|ui| {
-            ui.set_width((w * 0.55).max(200.0).min(w - 160.0).max(120.0));
-            row_text(ui, title, desc, tip);
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| out = Some(add(ui)));
-    });
-    ui.add_space(4.0);
-    out.expect("row content")
-}
-
-/// Windows 11 style on/off switch.
-fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
-    let h = 20.0;
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(h * 2.0, h), Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-        resp.mark_changed();
-    }
-    if ui.is_rect_visible(rect) {
-        let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-        let v = ui.visuals();
-        let accent = if ui.is_enabled() { v.hyperlink_color } else { v.weak_text_color() };
-        let r = rect.height() / 2.0;
-        let off = if v.dark_mode { Color32::from_white_alpha(150) } else { Color32::from_black_alpha(140) };
-        let p = ui.painter();
-        if *on {
-            p.rect_filled(rect, r, if resp.hovered() { accent.gamma_multiply(0.9) } else { accent });
-        } else {
-            let fill = if resp.hovered() { v.widgets.hovered.weak_bg_fill } else { v.widgets.inactive.weak_bg_fill };
-            p.rect(rect.shrink(0.5), r, fill, egui::Stroke::new(1.0, off), egui::StrokeKind::Inside);
-        }
-        let x = egui::lerp((rect.left() + r)..=(rect.right() - r), t);
-        let knob = if *on { if v.dark_mode { Color32::BLACK } else { Color32::WHITE } } else { off };
-        p.circle_filled(egui::pos2(x, rect.center().y), if resp.hovered() { r * 0.56 } else { r * 0.46 }, knob);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn check(ui: &mut Ui, title: &str, desc: &str, tip: &str, value: &mut bool) -> bool {
-    row(ui, title, desc, tip, |ui| switch(ui, value).on_hover_text(tip).changed())
-}
-
-fn section(ui: &mut Ui, title: &str, tip: &str) {
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        crate::ui::settings_jump(ui, title);
-        ui.label(util::strong(title));
-        if !tip.is_empty() {
-            util::info_icon(ui, tip);
-        }
-    });
-    let r = ui.available_rect_before_wrap();
-    ui.painter().hline(r.x_range(), r.top() + 2.0, ui.visuals().widgets.noninteractive.bg_stroke);
-    ui.add_space(8.0);
-}
-
 // ---------------- the page ----------------
 
-pub fn ui(ui: &mut Ui) {
+/// What a tab of the Settings page asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// Rows for the "Startup & background" card.
+    Startup,
+    Island,
+    Dock,
+    Mini,
+}
+
+/// Was the picker asked for by the island's "+"? Then its card has to be shown.
+pub fn wants_picker() -> bool {
+    if !config::take_add_request() {
+        return false;
+    }
+    PICKER.store(true, std::sync::atomic::Ordering::Release);
+    true
+}
+
+static PICKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn ui(ui: &mut Ui, part: Part) {
     let Ok(mut guard) = CACHE.lock() else { return };
     // Pick up changes the companion made itself (tray menu, dragging the island / mini monitor).
     let stale = guard.as_ref().is_none_or(|c| c.checked.elapsed() > Duration::from_secs(1) && c.mtime != file_mtime());
@@ -193,7 +137,6 @@ pub fn ui(ui: &mut Ui) {
             claude_edit: cfg.claude_target.clone(),
             web_edit: String::new(),
             picker_open: false,
-            scroll_to_shortcuts: false,
             search: String::new(),
             cfg,
             mtime: file_mtime(),
@@ -208,293 +151,13 @@ pub fn ui(ui: &mut Ui) {
         c.checked = Instant::now();
     }
     let Some(c) = guard.as_mut() else { return };
-    if c.worker.is_none() {
-        c.worker = Some(Worker::new(ui.ctx().clone()));
-    }
-    // "+" on the island: open the app picker (one file check per frame, only on this page).
-    if config::take_add_request() {
-        open_picker(c);
-        c.scroll_to_shortcuts = true;
-    }
     let before = c.cfg.clone();
     let running = companion::is_running();
-    let mut reset = false;
-
-    // ---- island ----
-    section(ui, "Dynamic Island", "A black pill on your screen with the song playing, synced lyrics, time, weather, CPU / GPU, your apps and a power menu. Hover it to open it.");
-    check(
-        ui,
-        "Show the Dynamic Island",
-        "Hover it to expand; click empty space to open it.",
-        "Turns the island on or off (remembered across restarts). It shows the song playing in Spotify (or any app that uses Windows media controls), the time, the weather and CPU / GPU usage.",
-        &mut c.cfg.island,
-    );
-    ui.add_enabled_ui(c.cfg.island, |ui| {
-        row(
-            ui,
-            "Position",
-            "Drag the island anywhere (press and hold, or just drag). It snaps to edges and corners.",
-            "Press and hold the island (or drag it) to move it to any spot on any monitor. Near an edge or corner it snaps into place; its spot is remembered for each monitor. Right-click the island or use the tray menu to put it back.",
-            |ui| {
-                if ui.button(util::itext(util::ic::REFRESH, "Reset position")).on_hover_text("Back to the top centre of the main display").clicked() {
-                    reset = true;
-                }
-            },
-        );
-        check(
-            ui,
-            "Vertical when docked to a side",
-            "On the left or right edge, the island turns into a tall slim capsule.",
-            "When you drop the island at the left or right edge of the screen it switches to a vertical layout (art, time, weather and stats stacked), and opens as a vertical card. Turn off to keep it horizontal everywhere.",
-            &mut c.cfg.island_vertical,
-        );
-        check(
-            ui,
-            "Hide over fullscreen apps",
-            "Gets out of the way while a game or video is fullscreen.",
-            "While the app in front covers the whole screen (fullscreen videos, presentations), the island hides itself and comes back afterwards. Games are covered by the option below.",
-            &mut c.cfg.island_hide_fullscreen,
-        );
-        check(
-            ui,
-            "Stay on top of games",
-            "Fullscreen and borderless games keep the island (and mini monitor) on top.",
-            "When the fullscreen app is a game (it keeps the GPU or CPU busy), the island stays over it instead of hiding. While you play (mouse pointer hidden) clicks go straight through to the game, so it never takes a shot or turns the camera; in the game's menus you can use it as usual. Games in true exclusive fullscreen draw over every window: set them to borderless (or Windows' default fullscreen) to see the island.",
-            &mut c.cfg.stay_over_games,
-        );
-        check(
-            ui,
-            "Show CPU / GPU usage",
-            "Live CPU and GPU usage in the pill.",
-            "CPU and GPU usage in the slim island; CPU, GPU (with temperature) and RAM when it's open.",
-            &mut c.cfg.island_stats,
-        );
-    });
-
-    ui.add_enabled_ui(c.cfg.island, |ui| {
-        check(
-            ui,
-            "Attach to the screen edge",
-            "Grows out of the edge like a phone's notch.",
-            "At an edge or corner of the screen the island touches the edge and curves into it. Off: it floats a little away from the edge.",
-            &mut c.cfg.notch,
-        );
-    });
-
-    // ---- dock ----
-    dock(ui, &mut c.cfg.dock);
-
-    // ---- music & lyrics ----
-    section(ui, "Music & lyrics", "");
-    ui.add_enabled_ui(c.cfg.island, |ui| {
-        check(
-            ui,
-            "Show lyrics",
-            "Synced lyrics in the open island, like Spotify.",
-            "When you open the island, the lyrics scroll along with the song: the line being sung is bright, the others dimmed. Songs without lyrics just say \"No lyrics found\" (nothing is ever skipped). Lyrics come from LRCLIB (lrclib.net, free, no account) and are cached in %APPDATA%\\RustTM\\lyrics, so a song is only looked up once.",
-            &mut c.cfg.show_lyrics,
-        );
-        ui.add_enabled_ui(c.cfg.show_lyrics, |ui| {
-            row(
-                ui,
-                "Lines shown",
-                "How many lyric lines are visible at once.",
-                "More lines make the open island taller.",
-                |ui| {
-                    let mut n = c.cfg.lyric_lines.clamp(3, 7) as u32;
-                    if ui.add(egui::Slider::new(&mut n, 3..=7).show_value(true)).changed() {
-                        c.cfg.lyric_lines = n as u8;
-                    }
-                },
-            );
-        });
-    });
-
-    // ---- tabs ----
-    section(ui, "Search & clipboard", "The tabs at the top of the open island: Home, Search, Tasks, Clipboard, Tools and Controls.");
-    ui.add_enabled_ui(c.cfg.island, |ui| {
-        row(
-            ui,
-            "Search shortcut",
-            "Opens the island's search from anywhere.",
-            "Finds apps, open windows, settings and files, and works out sums. If another app already uses the shortcut, Win+Alt+Space is used instead. File names are only read into memory while you use search.",
-            |ui| {
-                const KEYS: [(&str, &str); 4] = [("alt", "Alt+Space"), ("ctrl", "Ctrl+Space"), ("win+alt", "Win+Alt+Space"), ("off", "Off")];
-                let now = KEYS.iter().find(|k| k.0 == c.cfg.search_key).map_or("Off", |k| k.1);
-                egui::ComboBox::from_id_salt("search-key").selected_text(now).show_ui(ui, |ui| {
-                    for (key, label) in KEYS {
-                        ui.selectable_value(&mut c.cfg.search_key, key.to_string(), label);
-                    }
-                });
-            },
-        );
-        check(
-            ui,
-            "Clipboard history",
-            "Keeps the last things you copied in the Clipboard tab.",
-            "Kept in memory only and gone when RustTM's background app closes, except text you pin, which is stored encrypted for your Windows account. Items that password managers mark as private are never kept.",
-            &mut c.cfg.clipboard_history,
-        );
-    });
-
-    // ---- shortcuts ----
-    section(
-        ui,
-        "Shortcuts",
-        "App buttons at the bottom of the open island. Pick any app from your Start menu, a program file, or a website. The island's + tile (always there) opens this picker too; right-click a tile on the island to remove it.",
-    );
-    if std::mem::take(&mut c.scroll_to_shortcuts) {
-        ui.scroll_to_cursor(Some(Align::TOP));
-    }
-    shortcuts_editor(ui, c);
-
-    // ---- power ----
-    section(ui, "Power button", "");
-    check(
-        ui,
-        "Show the power button",
-        "Lock, Sleep, Restart and Shut down from the island.",
-        "Adds a power button next to your shortcuts. Click it, then pick Lock, Sleep, Restart or Shut down. Restart and Shut down always ask \"are you sure?\" first, and Windows still lets apps with unsaved work stop it. Nothing happens on hover.",
-        &mut c.cfg.power_button,
-    );
-
-    // ---- weather & clock ----
-    section(ui, "Weather & clock", "");
-    check(
-        ui,
-        "Show weather",
-        "Temperature and conditions in the island.",
-        "Current weather from Open-Meteo (open-meteo.com, free, no account), refreshed every 15 minutes.",
-        &mut c.cfg.show_weather,
-    );
-    ui.add_enabled_ui(c.cfg.show_weather, |ui| {
-        row(
-            ui,
-            "City",
-            "Leave empty to detect it from your internet connection.",
-            "Type a city (e.g. \"London\") and press Enter. When empty, the approximate location of your internet connection is looked up once per start (ipapi.co / ipwho.is).",
-            |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut c.city_edit).hint_text("Automatic").desired_width(170.0));
-                if r.lost_focus() && c.city_edit.trim() != c.cfg.city {
-                    c.cfg.city = c.city_edit.trim().to_string();
-                }
-            },
-        );
-        row(ui, "Units", "Temperature unit.", "Celsius (°C) or Fahrenheit (°F).", |ui| {
-            if ui.selectable_label(c.cfg.fahrenheit, "°F").on_hover_text("Fahrenheit").clicked() {
-                c.cfg.fahrenheit = true;
-            }
-            if ui.selectable_label(!c.cfg.fahrenheit, "°C").on_hover_text("Celsius").clicked() {
-                c.cfg.fahrenheit = false;
-            }
-        });
-    });
-    check(
-        ui,
-        "Show seconds",
-        "Clock with seconds (redraws once a second).",
-        "Adds seconds to the island's clock. The island then redraws once per second instead of once per minute — still tiny, but off is the lightest.",
-        &mut c.cfg.show_seconds,
-    );
-    row(
-        ui,
-        "Clock format",
-        "12-hour (2:05 PM) or 24-hour (14:05).",
-        "\"Windows\" follows your Windows time format (Settings → Time & language → Language & region).",
-        |ui| {
-            for (label, v, tip) in [("24-hour", Some(true), "14:05"), ("12-hour", Some(false), "2:05 PM"), ("Windows", None, "Same as the Windows clock")] {
-                if ui.selectable_label(c.cfg.clock_24h == v, label).on_hover_text(tip).clicked() {
-                    c.cfg.clock_24h = v;
-                }
-            }
-        },
-    );
-
-    check(
-        ui,
-        "Show the date",
-        "Today's date next to the clock.",
-        "Shows today's date in the closed island. The open island always shows it.",
-        &mut c.cfg.show_date,
-    );
-    row(
-        ui,
-        "Date format",
-        "How the island and its calendar write dates.",
-        "Day first (22/12/2026) or month first (12/22/2026).",
-        |ui| {
-            for (label, v) in [("MM/DD/YYYY", true), ("DD/MM/YYYY", false)] {
-                if ui.selectable_label(c.cfg.month_first == v, label).clicked() {
-                    c.cfg.month_first = v;
-                }
-            }
-        },
-    );
-
-    // ---- mini monitor ----
-    section(ui, "Mini monitor", "");
-    check(
-        ui,
-        "Show the mini monitor",
-        "Small always-on-top card with CPU, GPU and RAM.",
-        "A small glass card that stays on top of other windows with CPU, GPU (and temperature) and RAM usage and 60-second graphs. Drag it anywhere; right-click it for corner positions.",
-        &mut c.cfg.mini,
-    );
-    ui.add_enabled_ui(c.cfg.mini, |ui| {
-        row(
-            ui,
-            "Position",
-            if c.cfg.mini_corner == MiniCorner::Custom { "Custom spot (dragged). Pick a corner to reset." } else { "Corner of the main screen." },
-            "Where the mini monitor sits. You can also drag it anywhere; it snaps to a corner when you drop it close to one.",
-            |ui| {
-                egui::ComboBox::from_id_salt("companion-mini-corner").selected_text(c.cfg.mini_corner.label()).show_ui(ui, |ui| {
-                    for corner in [MiniCorner::TopRight, MiniCorner::TopLeft, MiniCorner::BottomRight, MiniCorner::BottomLeft] {
-                        ui.selectable_value(&mut c.cfg.mini_corner, corner, corner.label());
-                    }
-                });
-            },
-        );
-        check(
-            ui,
-            "Hide over fullscreen apps",
-            "Off = stays visible as an overlay in borderless games.",
-            "Leave this off to use the mini monitor as an in-game overlay (works with borderless / windowed fullscreen; exclusive fullscreen games draw over everything). Turn it on to hide it while something is fullscreen.",
-            &mut c.cfg.mini_hide_fullscreen,
-        );
-    });
-
-    // ---- background ----
-    section(ui, "Background & startup", "");
-    let mut bg = c.cfg.background;
-    if check(
-        ui,
-        "Keep running in the background",
-        if running { "Running now: tray icon, island and mini monitor stay when RustTM is closed." } else { "Not running right now." },
-        "RustTM's small companion (tray icon next to the clock, Dynamic Island, mini monitor) keeps running after you close the main window. It uses no GPU and little memory; closing the main window frees everything the full app used.",
-        &mut bg,
-    ) {
-        c.cfg.background = bg;
-        if !bg && c.startup {
-            config::set_start_with_windows(false);
-            c.startup = false;
-        }
-    }
-    ui.add_enabled_ui(c.cfg.background, |ui| {
-        let mut st = c.startup;
-        if check(
-            ui,
-            "Start with Windows",
-            "Start the island and tray icon when you sign in.",
-            "Adds \"RustTM Background\" to your sign-in apps (HKCU Run), so the tray icon and the Dynamic Island are there right after you sign in. You can also turn it off in Task Manager → Startup apps.",
-            &mut st,
-        ) && config::set_start_with_windows(st)
-        {
-            c.startup = st;
-        }
-    });
-
-    if reset {
-        c.cfg.reset_island_position();
+    match part {
+        Part::Startup => startup(ui, c, running),
+        Part::Island => island(ui, c),
+        Part::Dock => dock(ui, &mut c.cfg.dock),
+        Part::Mini => mini(ui, &mut c.cfg),
     }
     if c.cfg != before {
         c.cfg.save();
@@ -509,59 +172,385 @@ pub fn ui(ui: &mut Ui) {
     }
 }
 
+fn startup(ui: &mut Ui, c: &mut Cached, running: bool) {
+    let mut bg = c.cfg.background;
+    if check(
+        ui,
+        "Keep running in the background",
+        if running { "Running now: island, dock, mini monitor and tray icon stay when RustTM is closed." } else { "Not running right now." },
+        "RustTM's small companion (tray icon next to the clock, Dynamic Island, dock, mini monitor) keeps running after you close the main window. It uses no GPU and little memory; closing the main window frees everything the full app used.",
+        &mut bg,
+    ) {
+        c.cfg.background = bg;
+        if !bg && c.startup {
+            config::set_start_with_windows(false);
+            c.startup = false;
+        }
+    }
+    sep(ui);
+    ui.add_enabled_ui(c.cfg.background, |ui| {
+        let mut st = c.startup;
+        if check(
+            ui,
+            "Start the island and dock with Windows",
+            "Dynamic Island, dock, mini monitor and tray icon, when you sign in.",
+            "Adds \"RustTM Background\" to your sign-in apps (HKCU Run), so what you turned on is there right after you sign in, without the RustTM window. You can also turn it off on the Startup apps page.",
+            &mut st,
+        ) && config::set_start_with_windows(st)
+        {
+            c.startup = st;
+        }
+    });
+}
+
+// ---------------- island ----------------
+
+fn island(ui: &mut Ui, c: &mut Cached) {
+    if c.worker.is_none() {
+        c.worker = Some(Worker::new(ui.ctx().clone()));
+    }
+    if PICKER.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        open_picker(c);
+    }
+    let on = c.cfg.island;
+    card(ui, "Dynamic Island", "A black pill on your screen with the song playing, synced lyrics, time, weather, CPU / GPU, your apps and a power menu. Hover it to open it.", |ui| {
+        check(
+            ui,
+            "Show the Dynamic Island",
+            "Hover it to expand; click empty space to open it.",
+            "Turns the island on or off (remembered across restarts). It shows the song playing in Spotify (or any app that uses Windows media controls), the time, the weather and CPU / GPU usage.",
+            &mut c.cfg.island,
+        );
+        ui.add_enabled_ui(c.cfg.island, |ui| {
+            sep(ui);
+            row(
+                ui,
+                "Position",
+                "Drag the island anywhere. It snaps to edges and corners.",
+                "Press and hold the island (or drag it) to move it to any spot on any monitor. Near an edge or corner it snaps into place; its spot is remembered for each monitor. Right-click the island or use the tray menu to put it back.",
+                |ui| {
+                    if ui.button(util::itext(util::ic::REFRESH, "Reset position")).on_hover_text("Back to the top centre of the main display").clicked() {
+                        c.cfg.reset_island_position();
+                    }
+                },
+            );
+            sep(ui);
+            check(
+                ui,
+                "Attach to the screen edge",
+                "Grows out of the edge like a phone's notch.",
+                "At an edge or corner of the screen the island touches the edge and curves into it. Off: it floats a little away from the edge.",
+                &mut c.cfg.notch,
+            );
+            sep(ui);
+            check(
+                ui,
+                "Vertical when docked to a side",
+                "On the left or right edge, the island turns into a tall slim capsule.",
+                "When you drop the island at the left or right edge of the screen it switches to a vertical layout (art, time, weather and stats stacked), and opens as a vertical card. Turn off to keep it horizontal everywhere.",
+                &mut c.cfg.island_vertical,
+            );
+            sep(ui);
+            check(
+                ui,
+                "Show CPU / GPU usage",
+                "Live CPU and GPU usage in the pill.",
+                "CPU and GPU usage in the slim island; CPU, GPU (with temperature) and RAM when it's open.",
+                &mut c.cfg.island_stats,
+            );
+            sep(ui);
+            check(
+                ui,
+                "Show the power button",
+                "Lock, Sleep, Restart and Shut down from the island.",
+                "Adds a power button next to your app shortcuts. Click it, then pick Lock, Sleep, Restart or Shut down. Restart and Shut down always ask \"are you sure?\" first, and Windows still lets apps with unsaved work stop it. Nothing happens on hover.",
+                &mut c.cfg.power_button,
+            );
+        });
+    });
+    if !on {
+        ui.add_space(4.0);
+        ui.label(RichText::new("The island is off. Turn it on to use the greyed-out options.").small().weak());
+    }
+
+    card(ui, "Games & full screen", "What the island does while something covers the whole screen.", |ui| {
+        ui.add_enabled_ui(c.cfg.island, |ui| {
+            check(
+                ui,
+                "Hide over fullscreen apps",
+                "Gets out of the way of fullscreen videos and presentations.",
+                "While the app in front covers the whole screen (fullscreen videos, presentations), the island hides itself and comes back afterwards. Games are covered by the option below.",
+                &mut c.cfg.island_hide_fullscreen,
+            );
+        });
+        sep(ui);
+        ui.add_enabled_ui(c.cfg.island || c.cfg.mini, |ui| {
+            check(
+                ui,
+                "Stay on top of games",
+                "Fullscreen and borderless games keep the island and mini monitor on top.",
+                "When the fullscreen app is a game (it keeps the GPU or CPU busy), the island stays over it instead of hiding. While you play (mouse pointer hidden) clicks go straight through to the game, so it never takes a shot or turns the camera; in the game's menus you can use it as usual. Games in true exclusive fullscreen draw over every window: set them to borderless (or Windows' default fullscreen) to see the island.",
+                &mut c.cfg.stay_over_games,
+            );
+        });
+    });
+
+    card(ui, "Time & date", "For the island, its calendar and the dock.", |ui| {
+        row(
+            ui,
+            "Clock format",
+            "12-hour (2:05 PM) or 24-hour (14:05).",
+            "\"Windows\" follows your Windows time format (Windows Settings → Time & language → Language & region).",
+            |ui| {
+                for (label, v, tip) in [("24-hour", Some(true), "14:05"), ("12-hour", Some(false), "2:05 PM"), ("Windows", None, "Same as the Windows clock")] {
+                    if ui.selectable_label(c.cfg.clock_24h == v, label).on_hover_text(tip).clicked() {
+                        c.cfg.clock_24h = v;
+                    }
+                }
+            },
+        );
+        sep(ui);
+        row(ui, "Date format", "How the island, its calendar and the dock write dates.", "Day first (22/12/2026) or month first (12/22/2026).", |ui| {
+            for (label, v) in [("MM/DD/YYYY", true), ("DD/MM/YYYY", false)] {
+                if ui.selectable_label(c.cfg.month_first == v, label).clicked() {
+                    c.cfg.month_first = v;
+                }
+            }
+        });
+        ui.add_enabled_ui(c.cfg.island, |ui| {
+            sep(ui);
+            check(
+                ui,
+                "Show the date",
+                "Today's date next to the island's clock.",
+                "Shows today's date in the closed island. The open island always shows it.",
+                &mut c.cfg.show_date,
+            );
+            sep(ui);
+            check(
+                ui,
+                "Show seconds",
+                "Seconds in the island's clock.",
+                "Adds seconds to the island's clock. The island then redraws once per second instead of once per minute — still tiny, but off is the lightest.",
+                &mut c.cfg.show_seconds,
+            );
+        });
+    });
+
+    card(ui, "Weather", "Current weather in the island.", |ui| {
+        ui.add_enabled_ui(c.cfg.island, |ui| {
+            check(
+                ui,
+                "Show weather",
+                "Temperature and conditions in the island.",
+                "Current weather from Open-Meteo (open-meteo.com, free, no account), refreshed every 15 minutes.",
+                &mut c.cfg.show_weather,
+            );
+            ui.add_enabled_ui(c.cfg.show_weather, |ui| {
+                sep(ui);
+                row(
+                    ui,
+                    "City",
+                    "Leave empty to detect it from your internet connection.",
+                    "Type a city (e.g. \"London\") and press Enter. When empty, the approximate location of your internet connection is looked up once per start (ipapi.co / ipwho.is).",
+                    |ui| {
+                        let r = ui.add(egui::TextEdit::singleline(&mut c.city_edit).hint_text("Automatic").desired_width(170.0));
+                        if r.lost_focus() && c.city_edit.trim() != c.cfg.city {
+                            c.cfg.city = c.city_edit.trim().to_string();
+                        }
+                    },
+                );
+                sep(ui);
+                row(ui, "Units", "Temperature unit.", "Celsius (°C) or Fahrenheit (°F).", |ui| {
+                    if ui.selectable_label(c.cfg.fahrenheit, "°F").on_hover_text("Fahrenheit").clicked() {
+                        c.cfg.fahrenheit = true;
+                    }
+                    if ui.selectable_label(!c.cfg.fahrenheit, "°C").on_hover_text("Celsius").clicked() {
+                        c.cfg.fahrenheit = false;
+                    }
+                });
+            });
+        });
+    });
+
+    card(ui, "Music & lyrics", "The song playing shows in the island by itself.", |ui| {
+        ui.add_enabled_ui(c.cfg.island, |ui| {
+            check(
+                ui,
+                "Show lyrics",
+                "Synced lyrics in the open island, like Spotify.",
+                "When you open the island, the lyrics scroll along with the song: the line being sung is bright, the others dimmed. Songs without lyrics just say \"No lyrics found\" (nothing is ever skipped). Lyrics come from LRCLIB (lrclib.net, free, no account) and are cached in %APPDATA%\\RustTM\\lyrics, so a song is only looked up once.",
+                &mut c.cfg.show_lyrics,
+            );
+            ui.add_enabled_ui(c.cfg.show_lyrics, |ui| {
+                sep(ui);
+                row(ui, "Lines shown", "How many lyric lines are visible at once.", "More lines make the open island taller.", |ui| {
+                    let mut n = c.cfg.lyric_lines.clamp(3, 7) as u32;
+                    if ui.add(egui::Slider::new(&mut n, 3..=7).show_value(true)).changed() {
+                        c.cfg.lyric_lines = n as u8;
+                    }
+                });
+            });
+        });
+    });
+
+    card(ui, "Search & clipboard", "The Search and Clipboard tabs of the open island.", |ui| {
+        ui.add_enabled_ui(c.cfg.island, |ui| {
+            row(
+                ui,
+                "Search shortcut",
+                "Opens the island's search from anywhere.",
+                "Finds apps, open windows, settings and files, and works out sums. If another app already uses the shortcut, Win+Alt+Space is used instead. File names are only read into memory while you use search.",
+                |ui| {
+                    const KEYS: [(&str, &str); 4] = [("alt", "Alt+Space"), ("ctrl", "Ctrl+Space"), ("win+alt", "Win+Alt+Space"), ("off", "Off")];
+                    let now = KEYS.iter().find(|k| k.0 == c.cfg.search_key).map_or("Off", |k| k.1);
+                    egui::ComboBox::from_id_salt("search-key").selected_text(now).show_ui(ui, |ui| {
+                        for (key, label) in KEYS {
+                            ui.selectable_value(&mut c.cfg.search_key, key.to_string(), label);
+                        }
+                    });
+                },
+            );
+            sep(ui);
+            check(
+                ui,
+                "Clipboard history",
+                "Keeps the last things you copied in the Clipboard tab.",
+                "Kept in memory only and gone when RustTM's background app closes, except text you pin, which is stored encrypted for your Windows account. Items that password managers mark as private are never kept.",
+                &mut c.cfg.clipboard_history,
+            );
+        });
+    });
+
+    card(
+        ui,
+        "App shortcuts",
+        "App buttons at the bottom of the open island. Pick any app from your Start menu, a program file, or a website. The island's + tile (always there) opens this picker too; right-click a tile on the island to remove it.",
+        |ui| shortcuts_editor(ui, c),
+    );
+}
+
+// ---------------- mini monitor ----------------
+
+fn mini(ui: &mut Ui, cfg: &mut Config) {
+    card(ui, "Mini monitor", "A small card with CPU, GPU and RAM that stays on top of other windows.", |ui| {
+        check(
+            ui,
+            "Show the mini monitor",
+            "Small always-on-top card with CPU, GPU and RAM.",
+            "A small glass card that stays on top of other windows with CPU, GPU (and temperature) and RAM usage and 60-second graphs. Drag it anywhere; right-click it for corner positions.",
+            &mut cfg.mini,
+        );
+        ui.add_enabled_ui(cfg.mini, |ui| {
+            sep(ui);
+            row(
+                ui,
+                "Position",
+                if cfg.mini_corner == MiniCorner::Custom { "Custom spot (dragged). Pick a corner to reset." } else { "Corner of the main screen." },
+                "Where the mini monitor sits. You can also drag it anywhere; it snaps to a corner when you drop it close to one.",
+                |ui| {
+                    egui::ComboBox::from_id_salt("companion-mini-corner").selected_text(cfg.mini_corner.label()).show_ui(ui, |ui| {
+                        for corner in [MiniCorner::TopRight, MiniCorner::TopLeft, MiniCorner::BottomRight, MiniCorner::BottomLeft] {
+                            ui.selectable_value(&mut cfg.mini_corner, corner, corner.label());
+                        }
+                    });
+                },
+            );
+            sep(ui);
+            check(
+                ui,
+                "Hide over fullscreen apps",
+                "Off = stays visible as an overlay in borderless games.",
+                "Leave this off to use the mini monitor as an in-game overlay (works with borderless / windowed fullscreen; exclusive fullscreen games draw over everything). Turn it on to hide it while something is fullscreen.",
+                &mut cfg.mini_hide_fullscreen,
+            );
+        });
+    });
+}
+
 // ---------------- dock ----------------
 
 fn dock(ui: &mut Ui, d: &mut config::DockCfg) {
-    section(ui, "Dock", "A glass bar with your apps at the bottom of the main screen, in place of the Windows taskbar.");
-    check(
-        ui,
-        "Use the dock instead of the taskbar",
-        "Hides the Windows taskbar while the dock is on.",
-        "The taskbar comes back when you turn this off or RustTM closes, even if it crashes. Pins start as a copy of your taskbar. Right-click an app in the dock to pin, move or close it.",
-        &mut d.on,
-    );
-    ui.add_enabled_ui(d.on, |ui| {
-        row(ui, "Icon size", "Icons shrink by themselves when they wouldn't fit.", "Smaller screens and laptops may look better with smaller icons.", |ui| {
-            // Rebuilding the dock for every step of a drag would flicker: apply on release.
-            let id = ui.scope_id().with("dock-size");
-            let mut n = ui.data(|x| x.get_temp::<u8>(id)).unwrap_or(d.size);
-            let r = ui.add(egui::Slider::new(&mut n, config::DOCK_MIN..=config::DOCK_MAX));
-            if r.dragged() || (r.changed() && r.has_focus()) {
-                ui.data_mut(|x| x.insert_temp(id, n));
-            }
-            if (r.drag_stopped() || r.changed()) && !r.dragged() {
-                d.size = n.clamp(config::DOCK_MIN, config::DOCK_MAX);
-                ui.data_mut(|x| x.remove::<u8>(id));
-            }
+    let on = d.on;
+    card(ui, "Dock", "A glass bar with your apps at the bottom of the main screen, in place of the Windows taskbar.", |ui| {
+        check(
+            ui,
+            "Use the dock instead of the taskbar",
+            "Hides the Windows taskbar while the dock is on.",
+            "The taskbar comes back when you turn this off or RustTM closes, even if it crashes. Pins start as a copy of your taskbar. Right-click an app in the dock to pin, move or close it.",
+            &mut d.on,
+        );
+        ui.add_enabled_ui(d.on, |ui| {
+            sep(ui);
+            check(ui, "Hide the dock automatically", "Slides away until you touch the bottom of the screen.", "Off: the dock stays, and maximised windows end above it. Windows then rearranges the desktop icons to fit; it puts them back when you turn this on again or turn the dock off.", &mut d.auto_hide);
+            sep(ui);
+            row(ui, "Icon size", "Icons shrink by themselves when they wouldn't fit.", "Smaller screens and laptops may look better with smaller icons.", |ui| {
+                // Rebuilding the dock for every step of a drag would flicker: apply on release.
+                let id = egui::Id::unique("dock-size");
+                let mut n = ui.data(|x| x.get_temp::<u8>(id)).unwrap_or(d.size);
+                let r = ui.add(egui::Slider::new(&mut n, config::DOCK_MIN..=config::DOCK_MAX));
+                if r.dragged() || (r.changed() && r.has_focus()) {
+                    ui.data_mut(|x| x.insert_temp(id, n));
+                }
+                if (r.drag_stopped() || r.changed()) && !r.dragged() {
+                    d.size = n.clamp(config::DOCK_MIN, config::DOCK_MAX);
+                    ui.data_mut(|x| x.remove::<u8>(id));
+                }
+            });
         });
-        check(ui, "Hide the dock automatically", "Slides away until you touch the bottom of the screen.", "Off: the dock stays, and maximised windows end above it. Windows then rearranges the desktop icons to fit; it puts them back when you turn this on again or turn the dock off.", &mut d.auto_hide);
-        check(ui, "RustTM's Start menu", "Pinned and recent apps, search, your account and power.", "Opens from the dock's Start button. Windows' own Start menu stays one right-click on the button away. Recent apps come from the list Windows keeps; nothing leaves this PC.", &mut d.own_start);
-        ui.add_enabled_ui(d.own_start, |ui| {
-            check(ui, "The Windows key opens it", "Win with another key works as always.", "Only a tap of the Windows key on its own is taken over. In full-screen games and videos it stays Windows' own.", &mut d.win_key);
-        });
-        check(ui, "Magnify icons", "Icons grow under the pointer.", "The icons next to the pointer swell a little, so small ones are easier to hit.", &mut d.magnify);
-        check(ui, "Genie animation", "Windows pour out of their icon and back into it.", "Plays when you open, restore or minimise a window from the dock. It uses the graphics card for that half second only, and stays off when animations are turned off in Windows.", &mut d.genie);
-        row_text(ui, "Show in the dock", "", "Everything here can also be removed by right-clicking it in the dock.");
+    });
+    if !on {
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            for (label, v) in [
-                ("Start", &mut d.start),
-                ("Search", &mut d.search),
-                ("Background apps", &mut d.background),
-                ("Quick controls", &mut d.status),
-                ("Time", &mut d.time),
-                ("Date", &mut d.date),
-                ("Show desktop", &mut d.desktop),
-                ("Add button", &mut d.add),
-            ] {
-                ui.checkbox(v, label);
-            }
+        ui.label(RichText::new("The dock is off. Turn it on to use the greyed-out options.").small().weak());
+    }
+
+    card(ui, "Apps & buttons", "What stands in the dock. Everything here can also be removed by right-clicking it in the dock.", |ui| {
+        ui.add_enabled_ui(d.on, |ui| {
+            row_text(ui, "Show in the dock", "Tick what you want to see.", "Everything here can also be removed by right-clicking it in the dock.");
+            ui.add_space(6.0);
+            egui::Grid::new("dock-parts").num_columns(4).spacing(vec2(28.0, 8.0)).show(ui, |ui| {
+                let parts = [
+                    ("Start", &mut d.start),
+                    ("Search", &mut d.search),
+                    ("Background apps", &mut d.background),
+                    ("Quick controls", &mut d.status),
+                    ("Time", &mut d.time),
+                    ("Date", &mut d.date),
+                    ("Show desktop", &mut d.desktop),
+                    ("Add button", &mut d.add),
+                ];
+                for (i, (label, v)) in parts.into_iter().enumerate() {
+                    ui.checkbox(v, label);
+                    if i % 4 == 3 {
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            sep(ui);
+            row(ui, "Pinned apps", "Start again with what is pinned to the Windows taskbar.", "Replaces the dock's pins with a copy of your taskbar's.", |ui| {
+                if ui.button(util::itext(util::ic::REFRESH, "Copy from the taskbar")).clicked() {
+                    d.pins = None;
+                }
+            });
         });
-        ui.add_space(4.0);
-        row(ui, "Pinned apps", "Start again with what is pinned to the Windows taskbar.", "Replaces the dock's pins with a copy of your taskbar's.", |ui| {
-            if ui.button(util::itext(util::ic::REFRESH, "Copy from the taskbar")).clicked() {
-                d.pins = None;
-            }
+    });
+
+    card(ui, "Start menu", "RustTM's own Start menu, opened from the dock.", |ui| {
+        ui.add_enabled_ui(d.on, |ui| {
+            check(ui, "RustTM's Start menu", "Pinned and recent apps, search, your account and power.", "Opens from the dock's Start button. Windows' own Start menu stays one right-click on the button away. Recent apps come from the list Windows keeps; nothing leaves this PC.", &mut d.own_start);
+            ui.add_enabled_ui(d.own_start, |ui| {
+                sep(ui);
+                check(ui, "The Windows key opens it", "Win with another key works as always.", "Only a tap of the Windows key on its own is taken over. In full-screen games and videos it stays Windows' own.", &mut d.win_key);
+            });
+        });
+    });
+
+    card(ui, "Dock animations", "How the dock moves.", |ui| {
+        ui.add_enabled_ui(d.on, |ui| {
+            check(ui, "Magnify icons", "Icons grow under the pointer.", "The icons next to the pointer swell a little, so small ones are easier to hit.", &mut d.magnify);
+            sep(ui);
+            check(ui, "Genie animation", "Windows pour out of their icon and back into it.", "Plays when you open, restore or minimise a window from the dock. It uses the graphics card for that half second only, and stays off when animations are turned off in Windows.", &mut d.genie);
         });
     });
 }
@@ -708,6 +697,8 @@ fn shortcuts_editor(ui: &mut Ui, c: &mut Cached) {
         c.picker_open = false;
     }
     if c.cfg.shortcuts.iter().any(|s| s.target == config::CLAUDE_TARGET) {
+        ui.add_space(4.0);
+        sep(ui);
         row(
             ui,
             "Claude button opens",
@@ -766,11 +757,11 @@ fn picker(ui: &mut Ui, c: &mut Cached) {
                 {
                     let _ = w.tx.send(Job::Browse);
                 }
-                ui.label(RichText::new("Websites: use \"Add website\" under Shortcuts.").small().weak());
+                ui.label(RichText::new("Websites: use \"Add website\" under App shortcuts.").small().weak());
             });
             if c.cfg.shortcuts.len() >= MAX_SHORTCUTS {
                 ui.label(
-                    RichText::new(format!("The island has room for {MAX_SHORTCUTS} apps. Remove one (✕ under Shortcuts) to add another."))
+                    RichText::new(format!("The island has room for {MAX_SHORTCUTS} apps. Remove one (under App shortcuts) to add another."))
                         .color(ui.visuals().warn_fg_color),
                 );
             }

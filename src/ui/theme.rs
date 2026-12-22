@@ -570,6 +570,11 @@ fn bg_time(ctx: &egui::Context, running: bool) -> f64 {
     c.0
 }
 
+/// Size of normal text in points (Windows 11's own) and the zoom of the whole window, on top of
+/// Windows' display scaling. The same for everybody: every page is laid out for these.
+const TEXT_SIZE: f32 = 14.0;
+const UI_SCALE: f32 = 1.05;
+
 /// Build and install the whole egui style for the current settings.
 pub fn apply(ctx: &egui::Context, s: &Settings) {
     // What's on screen now (possibly mid-fade): a new transition starts from here.
@@ -657,9 +662,9 @@ pub fn apply(ctx: &egui::Context, s: &Settings) {
     w.open.fg_stroke = Stroke::new(1.0, text);
     w.open.corner_radius = r_widget;
 
-    // Windows 11 type ramp, scaled by the Text size setting (14 = Windows default).
+    // Windows 11 type ramp, for body text of TEXT_SIZE.
     // Sizes are rounded to half points so only a handful of glyph sizes end up in the atlas.
-    let fs = s.font_size.clamp(11.0, 17.0);
+    let fs = TEXT_SIZE;
     let k = fs / 14.0;
     let half = |x: f32| (x * 2.0).round() / 2.0;
     let semibold = util::semibold();
@@ -707,9 +712,9 @@ pub fn apply(ctx: &egui::Context, s: &Settings) {
             *tr = None;
         }
     }
-    let zoom = s.ui_scale.clamp(0.8, 1.6);
-    if (ctx.zoom_factor() - zoom).abs() > 0.001 {
-        ctx.set_zoom_factor(zoom);
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    if (ctx.zoom_factor() - UI_SCALE).abs() > 0.001 {
+        ctx.set_zoom_factor(UI_SCALE);
     }
 
     // Title bar: dark/light, tinted like the theme (Windows 11), or Mica.

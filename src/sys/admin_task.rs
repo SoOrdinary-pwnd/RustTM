@@ -72,7 +72,7 @@ pub fn create() -> Result<(), String> {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Starts RustTM with administrator rights without asking every time. Created by RustTM (Settings → Permissions); removed when you turn that off or uninstall RustTM.</Description>
+    <Description>Starts RustTM with administrator rights without asking every time. Created by RustTM (Settings → System); removed when you turn that off or uninstall RustTM.</Description>
   </RegistrationInfo>
   <Principals>
     <Principal id="Author">

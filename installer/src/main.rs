@@ -519,7 +519,7 @@ fn link(ui: &mut Ui, text: &str) -> egui::Response {
 
 const ADMIN_TIP: &str = "RustTM can then end, suspend and change every process and service without you \
     clicking “Restart as administrator”. Windows asks for permission once, during Setup, and never again \
-    when RustTM opens. Turn it off any time in RustTM → Settings → Permissions.";
+    when RustTM opens. Turn it off any time in RustTM → Settings → System.";
 
 fn option(ui: &mut Ui, value: &mut bool, enabled: bool, title: &str, desc: &str) {
     ui.add_enabled(enabled, egui::Checkbox::new(value, RichText::new(title).color(TEXT)));

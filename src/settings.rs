@@ -219,10 +219,6 @@ pub struct Settings {
     pub corner_radius: f32,
     /// How much of the theme background shows through panels (0 = solid, 1 = most glassy).
     pub transparency: f32,
-    /// UI zoom (0.8 ..= 1.6).
-    pub ui_scale: f32,
-    /// Body text size in points.
-    pub font_size: f32,
     /// Slowly moving background colours (repaints ~30×/s while visible).
     pub animated_background: bool,
     /// Smaller rows and spacing.
@@ -259,8 +255,6 @@ impl Default for Settings {
             custom_accent: None,
             corner_radius: 8.0,
             transparency: 0.35,
-            ui_scale: 1.0,
-            font_size: 14.0,
             animated_background: false,
             compact: false,
             refresh_ms: 1000,
@@ -324,15 +318,7 @@ impl Settings {
         };
         fix(&mut self.corner_radius, 0.0, 14.0, 8.0);
         fix(&mut self.transparency, 0.0, 1.0, 0.35);
-        fix(&mut self.ui_scale, 0.8, 1.6, 1.0);
-        fix(&mut self.font_size, 11.0, 17.0, 14.0);
-        if self.version < 1 {
-            // v0.2 defaulted to 13 pt; Windows 11 body text is 14. Move untouched defaults along.
-            if (self.font_size - 13.0).abs() < 0.01 {
-                self.font_size = 14.0;
-            }
-            self.version = 1;
-        }
+        self.version = self.version.max(1);
         fix(&mut self.gaming.overlay.opacity, 0.3, 1.0, 1.0);
         self.refresh_ms = self.refresh_ms.clamp(250, 5000);
     }

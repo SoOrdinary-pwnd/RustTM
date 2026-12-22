@@ -49,8 +49,15 @@ fn main() -> eframe::Result {
         std::process::exit(code);
     }
     // Second launch just focuses the running window.
-    let Some(_guard) = sys::instance::acquire(TITLE, std::env::args().any(|a| a == "--elevated")) else {
-        return Ok(());
+    // For developers: with RUSTTM_TEST_COPY set, a fresh build opens beside the installed one.
+    let _guard = if std::env::var_os("RUSTTM_TEST_COPY").is_some() {
+        None
+    } else {
+        let g = sys::instance::acquire(TITLE, std::env::args().any(|a| a == "--elevated"));
+        if g.is_none() {
+            return Ok(());
+        }
+        g
     };
     // A new version was downloaded (only with automatic updates on): install it before opening.
     // Not at sign-in, where nobody asked for RustTM.

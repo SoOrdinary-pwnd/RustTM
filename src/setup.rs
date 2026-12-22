@@ -363,7 +363,7 @@ fn uninstall(o: &Uninstall) -> i32 {
             Ok(0) => {}
             Ok(code) => {
                 if code & ADMIN_TASKMGR_OFF_FAILED != 0 {
-                    problems.push("Couldn't restore Windows Task Manager (Settings → Task Manager replacement).".into());
+                    problems.push("Couldn't restore Windows Task Manager (Settings → System → Task Manager replacement).".into());
                 }
                 if code & ADMIN_UNTRUST_FAILED != 0 {
                     problems.push("Couldn't remove RustTM's certificate from Trusted People.".into());

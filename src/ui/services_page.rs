@@ -372,7 +372,7 @@ fn set_start_type(app: &mut RustTm, name: &str, t: StartType) {
     if !app.is_admin {
         app.toast(
             format!(
-                "Changing the startup type of {display} needs administrator rights. Use Settings → Restart as administrator."
+                "Changing the startup type of {display} needs administrator rights. Use Settings → System → Restart as administrator."
             ),
             true,
         );
@@ -651,7 +651,7 @@ fn toolbar(app: &mut RustTm, ui: &mut Ui, act: &mut Option<Act>) {
     let hint = if app.is_admin {
         "Right-click a service for more options. Double-click for details."
     } else {
-        "Right-click a service for more options. Double-click for details. Starting, stopping or changing most services needs administrator rights (Settings → Restart as administrator)."
+        "Right-click a service for more options. Double-click for details. Starting, stopping or changing most services needs administrator rights (Settings → System → Restart as administrator)."
     };
     ui.label(RichText::new(hint).small().weak());
     if let Some(e) = &app.services.error

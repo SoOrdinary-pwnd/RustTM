@@ -186,7 +186,7 @@ fn is_access_denied(e: &windows::core::Error) -> bool {
 
 fn err_text(e: &windows::core::Error) -> String {
     if is_access_denied(e) {
-        "Access denied. Restart RustTM as administrator (Settings → Restart as administrator) to change services."
+        "Access denied. Restart RustTM as administrator (Settings → System → Restart as administrator) to change services."
             .into()
     } else {
         let m = e.message();
