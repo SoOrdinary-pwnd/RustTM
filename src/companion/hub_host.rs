@@ -10,9 +10,10 @@ use windows::Win32::Foundation::HWND;
 use super::clips::{self, ClipCmd, Clips};
 use super::controls::{self, CtlCmd};
 use super::hub::*;
-use super::reminders::{Calendar, Date, Field, MAX_NOTE, MAX_TITLE, Reminder};
+use super::reminders::{Calendar, Date, Field, MAX_NOTE, MAX_TITLE, Reminder, TextBox};
 use super::search::{self, SearchCmd, SearchOut};
 use super::tasks::{self, TaskCmd};
+use super::wifi::{self, WifiCmd};
 use super::{text, tools};
 
 /// How long a short result message stays.
@@ -46,6 +47,9 @@ pub struct Hub {
     clip_on: bool,
     controls: Arc<Mutex<Controls>>,
     ctl_tx: Sender<CtlCmd>,
+    wifi: Arc<Mutex<Wifi>>,
+    wifi_tx: Sender<WifiCmd>,
+    form: WifiForm,
     out: Arc<Mutex<SearchOut>>,
     search_tx: Sender<SearchCmd>,
     note: Note,
@@ -73,6 +77,8 @@ pub struct Snap {
     pub clips: Vec<(ClipRow, Option<Arc<Vec<u8>>>)>,
     pub clip_rows: Vec<ClipRow>,
     pub controls: Controls,
+    wifi: Wifi,
+    form: WifiForm,
     pub found: Vec<Found>,
     pub query: String,
     calendar: Option<Arc<Calendar>>,
@@ -103,6 +109,8 @@ impl Snap {
             selected: self.selected,
             indexing: self.indexing,
             calendar: self.calendar.as_deref(),
+            wifi: &self.wifi,
+            wifi_form: &self.form,
             note: self.note.as_deref(),
         }
     }
@@ -113,6 +121,9 @@ impl Snap {
             || self.found.iter().any(|f| text::needs_cjk(&f.title) || text::needs_cjk(&f.sub))
             || self.clips.iter().any(|c| text::needs_cjk(&c.0.preview))
             || text::needs_cjk(&self.controls.output)
+            || text::needs_cjk(&self.controls.wifi_name)
+            || text::needs_cjk(&self.form.name.text)
+            || self.wifi.nets.iter().any(|n| text::needs_cjk(&n.name))
             || self.calendar.as_ref().is_some_and(|c| {
                 c.on(c.day).any(|r| text::needs_cjk(&r.title) || text::needs_cjk(&r.note))
                     || c.draft.as_ref().is_some_and(|d| text::needs_cjk(&d.title.text) || text::needs_cjk(&d.note.text))
@@ -136,6 +147,7 @@ impl Hub {
         let tasks: Arc<Mutex<Vec<TaskRow>>> = Arc::default();
         let clips: Clips = Arc::default();
         let controls: Arc<Mutex<Controls>> = Arc::default();
+        let wifi: Arc<Mutex<Wifi>> = Arc::default();
         let out: Arc<Mutex<SearchOut>> = Arc::default();
         Self {
             host,
@@ -146,6 +158,9 @@ impl Hub {
             clip_on,
             ctl_tx: controls::spawn(controls.clone(), notify.clone(), noter()),
             controls,
+            wifi_tx: wifi::spawn(wifi.clone(), notify.clone(), noter()),
+            wifi,
+            form: WifiForm::default(),
             search_tx: search::spawn(out.clone(), notify.clone()),
             out,
             note,
@@ -186,6 +201,9 @@ impl Hub {
                 }
                 Some(Page::Controls) => {
                     let _ = self.ctl_tx.send(CtlCmd::Watch(on));
+                    if !on {
+                        self.close_wifi();
+                    }
                 }
                 Some(Page::Search) if on => {
                     let _ = self.search_tx.send(SearchCmd::Open);
@@ -227,6 +245,12 @@ impl Hub {
         match a {
             HubAction::Page(Page::Search) => return Next::Focus,
             HubAction::Page(Page::Calendar) if self.cal.draft.is_some() => return Next::Focus,
+            // The open tab clicked again: from the Wi-Fi panel back to the switches.
+            HubAction::Page(Page::Controls) if self.form.view != WifiView::Closed => {
+                let typing = self.typing;
+                self.close_wifi();
+                return if typing { Next::Release } else { Next::None };
+            }
             HubAction::Page(_) => return if self.typing { Next::Unfocus } else { Next::None },
             HubAction::EndTask(id) => {
                 if let Some(t) = self.tasks.lock().ok().and_then(|t| t.iter().find(|t| t.id == id).cloned())
@@ -300,9 +324,220 @@ impl Hub {
                 return Next::Release;
             }
             HubAction::SearchOpen(i) => return self.open(i, false),
+            HubAction::WifiOpen
+            | HubAction::WifiBack
+            | HubAction::WifiScan
+            | HubAction::WifiPick(_)
+            | HubAction::WifiInfo(_)
+            | HubAction::WifiDrop
+            | HubAction::WifiForget(_)
+            | HubAction::WifiAuto(_)
+            | HubAction::WifiShare(_)
+            | HubAction::WifiHidden
+            | HubAction::WifiField(_)
+            | HubAction::WifiShow
+            | HubAction::WifiKeep
+            | HubAction::WifiJoin
+            | HubAction::WifiCopyKey
+            | HubAction::WifiCopy(_)
+            | HubAction::WifiHotspot
+            | HubAction::WifiShareHotspot
+            | HubAction::WifiSettings
+            | HubAction::WifiLocation => return self.wifi_act(a),
             _ => {
                 let _ = self.ctl_tx.send(CtlCmd::Do(a));
             }
+        }
+        Next::None
+    }
+
+    // ---------------- Wi-Fi ----------------
+
+    fn close_wifi(&mut self) {
+        if self.form.view != WifiView::Closed {
+            self.form = WifiForm::default();
+            self.typing = false;
+            let _ = self.wifi_tx.send(WifiCmd::Watch(false));
+        }
+    }
+
+    /// Show another part of the panel; what was typed is forgotten.
+    fn wifi_view(&mut self, view: WifiView) {
+        if self.form.view == WifiView::Share {
+            let _ = self.wifi_tx.send(WifiCmd::Unshare);
+        }
+        self.form = WifiForm { view, auto: true, ..Default::default() };
+    }
+
+    fn wifi_act(&mut self, a: HubAction) -> Next {
+        let send = |c| {
+            let _ = self.wifi_tx.send(c);
+        };
+        let form = matches!(self.form.view, WifiView::Key(_) | WifiView::Hidden);
+        match a {
+            HubAction::WifiOpen => {
+                send(WifiCmd::Watch(true));
+                self.wifi_view(WifiView::List);
+            }
+            HubAction::WifiBack => {
+                if self.form.view == WifiView::List {
+                    self.close_wifi();
+                } else {
+                    self.wifi_view(WifiView::List);
+                }
+                if form {
+                    return Next::Release;
+                }
+            }
+            HubAction::WifiScan => send(WifiCmd::Scan),
+            HubAction::WifiPick(id) => {
+                let Some((n, busy)) = self.wifi.lock().ok().and_then(|w| w.net(id).cloned().map(|n| (n, w.busy.is_some()))) else { return Next::None };
+                if n.connected || !n.in_range {
+                    self.wifi_view(WifiView::Info(id));
+                } else if busy {
+                    self.say("Still connecting to another network");
+                } else if n.saved && !n.error.starts_with("Wrong") || !n.sec.needs_key() && n.sec != Sec::Work {
+                    // Strangers' open networks are only joined when asked to.
+                    send(WifiCmd::Join { id, key: None, auto: false });
+                    self.wifi_view(WifiView::List);
+                } else if n.sec == Sec::Work {
+                    self.say("This one signs in with an account: use Windows' list");
+                    crate::sys::winutil::open_url("ms-availablenetworks:");
+                } else {
+                    self.wifi_view(WifiView::Key(id));
+                    return Next::Focus;
+                }
+            }
+            HubAction::WifiInfo(id) => self.wifi_view(WifiView::Info(id)),
+            HubAction::WifiDrop => {
+                send(WifiCmd::Drop);
+                self.wifi_view(WifiView::List);
+            }
+            HubAction::WifiForget(id) => {
+                send(WifiCmd::Forget(id));
+                self.wifi_view(WifiView::List);
+            }
+            HubAction::WifiAuto(id) => send(WifiCmd::Auto(id)),
+            HubAction::WifiShare(id) => {
+                self.wifi_view(WifiView::Share);
+                let _ = self.wifi_tx.send(WifiCmd::Share(id));
+            }
+            HubAction::WifiShareHotspot => {
+                self.wifi_view(WifiView::Share);
+                let _ = self.wifi_tx.send(WifiCmd::ShareHotspot);
+            }
+            HubAction::WifiHidden => {
+                self.wifi_view(WifiView::Hidden);
+                self.form.field = WifiField::Name;
+                return Next::Focus;
+            }
+            HubAction::WifiField(f) => {
+                self.form.field = f;
+                return Next::Focus;
+            }
+            HubAction::WifiShow => {
+                self.form.show = !self.form.show;
+                return if form { Next::Focus } else { Next::None };
+            }
+            HubAction::WifiKeep => {
+                self.form.auto = !self.form.auto;
+                return Next::Focus;
+            }
+            HubAction::WifiJoin => return self.join(),
+            HubAction::WifiCopyKey => {
+                if let Some(k) = self.wifi.lock().ok().and_then(|w| w.share.as_ref().and_then(|s| s.key.clone())) {
+                    let _ = self.clip_tx.send(ClipCmd::SetSecret(k));
+                    self.say("Password copied, not kept in the history");
+                }
+            }
+            HubAction::WifiCopy(i) => {
+                if let Some((_, v)) = self.wifi.lock().ok().and_then(|w| w.link.as_ref().and_then(|l| l.lines().into_iter().nth(i as usize))) {
+                    self.copy_text(v);
+                }
+            }
+            HubAction::WifiHotspot => send(WifiCmd::Hotspot),
+            HubAction::WifiSettings => crate::sys::winutil::open_url("ms-settings:network-wifi"),
+            HubAction::WifiLocation => crate::sys::winutil::open_url("ms-settings:privacy-location"),
+            _ => {}
+        }
+        Next::None
+    }
+
+    /// Enter, or the Join button.
+    fn join(&mut self) -> Next {
+        let key = std::mem::take(&mut self.form.key.text);
+        self.form.key.caret = 0;
+        let (cmd, sec) = match self.form.view {
+            WifiView::Key(id) => {
+                let sec = self.wifi.lock().ok().and_then(|w| w.net(id).map(|n| n.sec)).unwrap_or(Sec::Wpa2);
+                (WifiCmd::Join { id, key: Some(key.clone()), auto: self.form.auto }, sec)
+            }
+            WifiView::Hidden => {
+                let name = self.form.name.text.trim().to_string();
+                if name.is_empty() || name.len() > 32 {
+                    self.say(if name.is_empty() { "Type the network's name" } else { "That name is too long for Wi-Fi" });
+                    self.form.key = TextBox::new(&key);
+                    self.form.field = WifiField::Name;
+                    return Next::Focus;
+                }
+                let sec = if key.is_empty() { Sec::Open } else { Sec::Wpa2 };
+                (WifiCmd::JoinHidden { name, key: key.clone(), auto: self.form.auto }, sec)
+            }
+            _ => return Next::None,
+        };
+        if sec.needs_key() && !sec.key_ok(&key) {
+            self.say(match sec {
+                Sec::Wep => "A WEP key has 5 or 13 characters (or 10 or 26 digits)",
+                Sec::Wpa3 => "Type the password",
+                _ => "The password has at least 8 characters",
+            });
+            self.form.key = TextBox::new(&key);
+            self.form.field = WifiField::Key;
+            return Next::Focus;
+        }
+        let _ = self.wifi_tx.send(cmd);
+        self.wifi_view(WifiView::List);
+        Next::Release
+    }
+
+    fn wifi_char(&mut self, unit: u16) {
+        let paste = (unit == 0x16).then(|| clips::paste_text(self.host)).flatten();
+        let typed = self.decode(unit);
+        if !matches!(self.form.view, WifiView::Key(_) | WifiView::Hidden) {
+            return;
+        }
+        let (b, max) = if self.form.field == WifiField::Name { (&mut self.form.name, 32) } else { (&mut self.form.key, 64) };
+        match unit {
+            0x08 => b.backspace(),
+            0x7F => b.delete_word(),
+            0x16 => {
+                if let Some(t) = paste {
+                    let t: String = t.trim_matches(['\r', '\n']).chars().filter(|c| !c.is_control()).collect();
+                    b.insert(&t, max);
+                }
+            }
+            _ => {
+                if let Some(s) = typed {
+                    b.insert(&s, max);
+                }
+            }
+        }
+    }
+
+    fn wifi_key(&mut self, vk: u16) -> Next {
+        let hidden = self.form.view == WifiView::Hidden;
+        let b = if self.form.field == WifiField::Name { &mut self.form.name } else { &mut self.form.key };
+        match vk {
+            0x25 => b.left(),
+            0x27 => b.right(),
+            0x24 => b.home(),
+            0x23 => b.end(),
+            0x2E => b.delete(),
+            0x09 if hidden => self.form.field = if self.form.field == WifiField::Name { WifiField::Key } else { WifiField::Name },
+            0x0D if hidden && self.form.field == WifiField::Name => self.form.field = WifiField::Key,
+            0x0D => return self.join(),
+            0x1B => return self.wifi_act(HubAction::WifiBack),
+            _ => {}
         }
         Next::None
     }
@@ -439,6 +674,9 @@ impl Hub {
     }
 
     pub fn char(&mut self, unit: u16) {
+        if self.active == Some(Page::Controls) {
+            return self.wifi_char(unit);
+        }
         if self.active == Some(Page::Calendar) {
             return self.cal_char(unit);
         }
@@ -473,6 +711,9 @@ impl Hub {
 
     /// Arrow keys, Enter and Esc in the search box.
     pub fn key(&mut self, vk: u16, ctrl: bool) -> Next {
+        if self.active == Some(Page::Controls) {
+            return self.wifi_key(vk);
+        }
         if self.active == Some(Page::Calendar) {
             return self.cal_key(vk, ctrl);
         }
@@ -556,7 +797,13 @@ impl Hub {
                 }
             }
             Some(Page::Calendar) => s.calendar = Some(self.cal.clone()),
-            Some(Page::Controls) => s.controls = self.controls.lock().map(|g| g.clone()).unwrap_or_default(),
+            Some(Page::Controls) => {
+                s.controls = self.controls.lock().map(|g| g.clone()).unwrap_or_default();
+                if self.form.view != WifiView::Closed {
+                    s.wifi = self.wifi.lock().map(|g| g.clone()).unwrap_or_default();
+                    s.form = self.form.clone();
+                }
+            }
             Some(Page::Search) => {
                 s.query = self.query.clone();
                 if let Ok(o) = self.out.lock() {

@@ -71,6 +71,7 @@
 - **Search** (Alt+Space): apps, open windows, Windows settings, files and sums. It forgives typos and learns what you open.
 - **Tasks** with an End button, a **calendar** with reminders, **clipboard** history with pins
 - **Tools** (screenshot, colour picker, timer, temp cleanup …) and **controls** (volume, output device, brightness, Wi-Fi, Bluetooth, microphone, dark mode, power plan)
+- **Wi-Fi panel**: nearby networks with signal, band and security, join with a password, hidden networks, connection details, QR code for your phone, forget, auto-connect and a mobile hotspot switch
 - Drag it to any edge; on the left or right side it turns into a slim vertical capsule
 - Stays on top of borderless games, and clicks pass straight through to the game
 - A separate **mini monitor** shows CPU, GPU and RAM in any corner
@@ -125,7 +126,10 @@ RustTM installs for your user account (`%LOCALAPPDATA%\Programs\RustTM`).
 
 ## Uninstall
 
-**Settings → Apps → Installed apps → RustTM → Uninstall** (or run the installer again and choose **Uninstall…**).
+In RustTM: **Settings → About → Delete RustTM → Delete everything…**. A window lists what goes away and asks you to confirm; tick the box there to keep your settings.
+
+Or in Windows: **Settings → Apps → Installed apps → RustTM → Uninstall** (or run the installer again and choose **Uninstall…**).
+
 It removes the app, shortcuts, menu entries, startup entries, the administrator task, the Task Manager replacement and, if you choose, your settings.
 
 ## Privacy
@@ -142,6 +146,8 @@ RustTM collects nothing about you. These are its only internet requests, and all
 Settings and usage history stay on your PC in `%APPDATA%\RustTM`.
 
 The island's search never sends what you type anywhere, unless you pick "Search the web". It remembers what you opened (`search-history.json`) to rank it higher next time. Reminders are stored in `reminders.json`. Clipboard history is kept in memory only; text you pin is stored encrypted for your Windows account, and items password managers mark as private are never recorded.
+
+The Wi-Fi panel only talks to Windows: network names and passwords stay on this PC, and RustTM never stores them. Windows lists nearby networks only to apps that may use the location, so it may ask you to allow that; RustTM never reads the location itself.
 
 ## Notes
 

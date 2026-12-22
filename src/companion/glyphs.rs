@@ -47,6 +47,10 @@ pub enum G {
     Plus,
     Minus,
     Up,
+    Lock,
+    Qr,
+    Info,
+    Hotspot,
 }
 
 struct Pen<'a> {
@@ -108,6 +112,16 @@ impl Pen<'_> {
 }
 
 /// Draw `g` centred on `c`, `size` points wide.
+/// The Wi-Fi icon with its arcs lit up to `level` (0..=4); the rest is drawn in `rest`.
+pub fn wifi(p: &Painter, c: Pos2, size: f32, level: u8, col: Color32, rest: Color32) {
+    let k = size / 24.0;
+    let pen = |c2: Color32| Pen { p, o: pos2(c.x - 12.0 * k, c.y - 12.0 * k), k, s: Stroke::new((1.9 * k).max(1.2), c2), grid: None };
+    for (i, r) in [5.0, 9.5, 14.0].into_iter().enumerate() {
+        pen(if level > i as u8 + 1 { col } else { rest }).arc(12.0, 19.0, r, -135.0, -45.0);
+    }
+    pen(if level > 0 { col } else { rest }).dot(12.0, 18.5, 1.6);
+}
+
 pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
     let k = size / 24.0;
     let w = (1.9 * k).max(1.2);
@@ -290,6 +304,31 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
             d.line(&[(5.5, 12.0), (18.5, 12.0)]);
             if g == G::Plus {
                 d.line(&[(12.0, 5.5), (12.0, 18.5)]);
+            }
+        }
+        G::Lock => {
+            d.rect(5.0, 11.0, 19.0, 21.0, 2.0);
+            d.line(&[(8.0, 11.0), (8.0, 7.0)]);
+            d.line(&[(16.0, 11.0), (16.0, 7.0)]);
+            d.arc(12.0, 7.0, 4.0, -180.0, 0.0);
+        }
+        G::Qr => {
+            for (x, y) in [(4.0, 4.0), (14.0, 4.0), (4.0, 14.0)] {
+                d.rect(x, y, x + 6.0, y + 6.0, 0.8);
+            }
+            d.line(&[(14.0, 14.0), (14.0, 20.0)]);
+            d.line(&[(20.0, 14.0), (17.5, 14.0), (17.5, 17.5), (20.0, 17.5), (20.0, 20.0)]);
+        }
+        G::Info => {
+            e.ring(12.0, 12.0, 8.5);
+            d.line(&[(12.0, 11.5), (12.0, 16.5)]);
+            d.dot(12.0, 8.0, 1.3);
+        }
+        G::Hotspot => {
+            d.dot(12.0, 12.0, 2.0);
+            for (a, b) in [(-50.0, 50.0), (130.0, 230.0)] {
+                d.arc(12.0, 12.0, 5.2, a, b);
+                d.arc(12.0, 12.0, 9.2, a, b);
             }
         }
         G::Close => {

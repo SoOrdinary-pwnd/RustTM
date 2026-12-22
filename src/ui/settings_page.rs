@@ -816,6 +816,18 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
                     ui.data_mut(|d| d.insert_temp(confirm_id, true));
                 }
             });
+            sep(ui);
+            row(ui, "Delete RustTM", "Removes the app and everything it set up on this PC. A window asks you to confirm first.", |ui| {
+                let red = ui.visuals().error_fg_color;
+                if ui
+                    .button(RichText::new("Delete everything…").color(red))
+                    .on_hover_text("Shows what will be removed and asks again before anything happens.")
+                    .clicked()
+                {
+                    let now = ui.input(|i| i.time);
+                    ui.data_mut(|d| d.insert_temp(remove_id(), Remove { asked: now, keep: false }));
+                }
+            });
         });
         ui.add_space(16.0);
 
@@ -824,6 +836,92 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
         }
         if theme_changed {
             app.force_theme();
+        }
+    });
+    let ctx = ui.ctx().clone();
+    remove_dialog(app, &ctx);
+}
+
+/// The open "Delete RustTM?" window.
+#[derive(Clone, Copy)]
+struct Remove {
+    asked: f64,
+    /// Leave the settings folder for a later reinstall.
+    keep: bool,
+}
+
+fn remove_id() -> egui::Id {
+    egui::Id::unique("settings-remove-app")
+}
+
+/// Seconds before the red button works: a double click must not go through both questions.
+const REMOVE_WAIT: f64 = 3.0;
+
+fn remove_dialog(app: &mut RustTm, ctx: &egui::Context) {
+    let Some(mut st) = ctx.data(|d| d.get_temp::<Remove>(remove_id())) else { return };
+    let mut close = false;
+    let mut go = false;
+    let m = egui::Modal::new(egui::Id::unique("remove-app"))
+        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(20.0))
+        .show(ctx, |ui| {
+        ui.set_width(480.0);
+        ui.label(RichText::new("Delete RustTM from this PC?").size(18.0).strong());
+        ui.add_space(4.0);
+        ui.label("This can't be undone. These go away:");
+        ui.add_space(6.0);
+        let mut item = |t: &str, on: bool| {
+            let c = if on { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
+            let t = RichText::new(format!("•  {t}")).color(c);
+            ui.label(if on { t } else { t.strikethrough() });
+        };
+        item("The app, its shortcuts and its entry in Windows' list of apps", true);
+        item("Dynamic Island, mini monitor, dock and RustTM's Start menu", true);
+        item("Right-click menu entries and start with Windows", true);
+        item("The Task Manager replacement, if it is on (Windows asks for permission)", true);
+        item("Your settings, reminders, pinned clips, game lists and usage history", !st.keep);
+        ui.add_space(8.0);
+        ui.checkbox(&mut st.keep, "Keep my settings and reminders in case I install it again");
+        ui.add_space(4.0);
+        ui.label(RichText::new("Windows' own taskbar, Start menu and Task Manager come back. Your files and apps are not touched.").weak());
+        ui.add_space(14.0);
+        let left = REMOVE_WAIT - (ui.input(|i| i.time) - st.asked);
+        if left > 0.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        ui.horizontal(|ui| {
+            // Cancel comes first and has the focus: Enter and Esc both leave everything as it is.
+            let cancel = ui.add(egui::Button::new("Cancel").min_size(vec2(96.0, 30.0)));
+            if left > REMOVE_WAIT - 0.2 {
+                cancel.request_focus();
+            }
+            close |= cancel.clicked();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = match left {
+                    l if l > 0.0 => format!("Delete everything ({})", l.ceil()),
+                    _ if st.keep => "Delete RustTM".into(),
+                    _ => "Delete everything".into(),
+                };
+                let red = Color32::from_rgb(196, 43, 28);
+                let b = egui::Button::new(RichText::new(text).strong().color(Color32::WHITE)).fill(red).min_size(vec2(170.0, 30.0));
+                let b = ui.add_enabled(left <= 0.0, b);
+                // Only a click: no key press deletes.
+                go = b.clicked_by(egui::PointerButton::Primary) && ui.input(|i| i.pointer.any_released());
+            });
+        });
+    });
+    close |= m.should_close();
+    if go {
+        close = true;
+        match crate::setup::remove_app(!st.keep) {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => app.toast(e, true),
+        }
+    }
+    ctx.data_mut(|d| {
+        if close {
+            d.remove::<Remove>(remove_id());
+        } else {
+            d.insert_temp(remove_id(), st);
         }
     });
 }

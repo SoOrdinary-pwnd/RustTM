@@ -123,7 +123,7 @@ fn latest() -> Result<Release, String> {
     parse(&r.body_mut().with_config().limit(4 << 20).read_json().map_err(|_| "GitHub's answer couldn't be read.".to_string())?)
 }
 
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     std::env::var("LOCALAPPDATA").ok().map(|a| PathBuf::from(a).join("RustTM").join("update"))
 }
 

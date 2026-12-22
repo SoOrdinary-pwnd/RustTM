@@ -73,6 +73,7 @@ const SETTINGS: &[(&str, &str, Page)] = &[
     ("About", "version licence", Page::Settings),
     ("Settings folder", "config file appdata", Page::Settings),
     ("Reset to defaults", "restore factory", Page::Settings),
+    ("Delete RustTM", "uninstall remove delete everything app erase", Page::Settings),
     (settings_page::ISLAND_CARD, "background tray", Page::Settings),
     ("Show the Dynamic Island", "hide pill notch", Page::Settings),
     ("Attach to the screen edge", "island notch iphone", Page::Settings),

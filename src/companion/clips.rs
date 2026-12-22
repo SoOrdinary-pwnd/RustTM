@@ -63,6 +63,8 @@ pub enum ClipCmd {
     Paste(u64),
     /// Put this text on the clipboard (calculator result, picked colour).
     SetText(String),
+    /// The same for a password: kept out of every clipboard history.
+    SetSecret(String),
     Pin(u64),
     Delete(u64),
     Clear,
@@ -117,6 +119,17 @@ pub fn spawn(host: isize, enabled: bool, clips: Clips, notify: impl Fn() + Send 
                         set_text(&t);
                     }
                     // Not marked as ours: it belongs in the history too.
+                }
+                ClipCmd::SetSecret(t) => {
+                    if let Some(_g) = open(w.host) {
+                        unsafe {
+                            let _ = EmptyClipboard();
+                        }
+                        set_text(&t);
+                        set(registered(w!("ExcludeClipboardContentFromMonitorProcessing")), &[1, 0, 0, 0]);
+                        set(registered(w!("CanIncludeInClipboardHistory")), &[0; 4]);
+                        set(registered(w!("CanUploadToCloudClipboard")), &[0; 4]);
+                    }
                 }
                 ClipCmd::Pin(id) => {
                     if let Ok(mut c) = w.clips.lock() {

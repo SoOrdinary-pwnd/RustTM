@@ -36,6 +36,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # The main window's HWND (taskbar icon / start minimized).
 raw-window-handle = "0.6"
 
+# QR codes to share a Wi-Fi network (small, no dependencies).
+qrcodegen = "1.8"
+
 windows-numerics = "0.3"
 # Used by `#[implement]` (the dock takes files that are dragged onto it).
 windows-core = "0.62"
@@ -102,6 +105,13 @@ features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Devices_Properties",
     "Devices_Radios",
+    # The island's Wi-Fi panel.
+    "Win32_NetworkManagement_WiFi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
 ]
 
 [build-dependencies]

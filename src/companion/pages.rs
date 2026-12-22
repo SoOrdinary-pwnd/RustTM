@@ -14,6 +14,9 @@ use super::reminders::{self, Calendar, Date, Draft, Field, TextBox};
 use super::shapes::{self, Fill};
 use super::state::{Stats, fmt_gb};
 
+#[path = "wifi_ui.rs"]
+mod wifi_ui;
+
 /// Tab bar height, and the space between it and the page.
 pub const TABS_H: f32 = 44.0;
 pub const TABS_GAP: f32 = 10.0;
@@ -85,6 +88,8 @@ pub struct PagesUi {
     glide: HashMap<SliderId, Spring>,
     /// Highlight behind the open tab.
     tab: Option<Spring>,
+    /// Part of the Wi-Fi panel last shown.
+    wifi: WifiView,
     now: f64,
     dt: f32,
     busy: bool,
@@ -109,7 +114,7 @@ impl PagesUi {
     pub fn tapped(&mut self, b: Btn, now: f64) {
         self.tap = Some((b, now));
         if let Btn::Hub(a) = b
-            && matches!(a, HubAction::Wifi | HubAction::Bluetooth | HubAction::MicMute | HubAction::DarkMode | HubAction::KeepAwake)
+            && matches!(a, HubAction::Wifi | HubAction::WifiAuto(_) | HubAction::Bluetooth | HubAction::MicMute | HubAction::DarkMode | HubAction::KeepAwake)
             && let Some(f) = self.feel.get(&b)
         {
             self.flips.insert(a, (!f.shown, now));
@@ -663,6 +668,18 @@ fn slider(cx: &mut Cx, r: Rect, id: SliderId, value: f32, g: G, icon_act: Option
 }
 
 fn controls(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) {
+    let view = f.hub.wifi_form.view;
+    if st.wifi != view {
+        // Another part of the panel: fades in from its top.
+        st.wifi = view;
+        st.page_at = f.now;
+        st.scroll.snap(0.0);
+        st.armed = None;
+        wake.at(0.0);
+    }
+    if view != WifiView::Closed {
+        return wifi_ui::panel(cx, r, f, st, wake);
+    }
     let p = cx.p;
     let c = f.hub.controls;
     let mut y = r.min.y;
@@ -707,7 +724,14 @@ fn controls(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) 
     let dark = sw(HubAction::DarkMode, Some(c.dark));
     let awake = sw(HubAction::KeepAwake, Some(f.hub.awake));
     let tiles: [(HubAction, G, &str, String, bool, bool); 6] = [
-        (HubAction::Wifi, G::Wifi, "Wi-Fi", onoff(wifi), wifi == Some(true), wifi.is_some()),
+        (
+            HubAction::Wifi,
+            G::Wifi,
+            "Wi-Fi",
+            if wifi == Some(true) && !c.wifi_name.is_empty() { c.wifi_name.clone() } else { onoff(wifi) },
+            wifi == Some(true),
+            wifi.is_some(),
+        ),
         (HubAction::Bluetooth, G::Bluetooth, "Bluetooth", onoff(bluetooth), bluetooth == Some(true), bluetooth.is_some()),
         (
             HubAction::MicMute,
@@ -739,20 +763,34 @@ fn controls(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) 
     let h = ((r.max.y - FOOT_H - y) / nr - gap).clamp(48.0, 82.0);
     for (i, (a, g, name, state, on, avail)) in tiles.into_iter().enumerate() {
         let b = Rect::from_min_size(pos2(r.min.x + (i % cols) as f32 * (w + gap), y + (i / cols) as f32 * (h + gap)), vec2(w, h));
-        let hit = if avail { cx.button(Btn::Hub(a), b) } else { (false, false) };
-        let t = st.touch(Btn::Hub(a), hit, on);
+        // Wi-Fi has two parts: the disc switches it, the rest opens its networks.
+        let split = a == HubAction::Wifi && avail;
+        let (disc_r, rest) = b.split_left_right_at_x(b.min.x + 45.0);
+        let act = if split { HubAction::WifiOpen } else { a };
+        let hit = if avail { cx.button(Btn::Hub(act), if split { rest } else { b }) } else { (false, false) };
+        let t = st.touch(Btn::Hub(act), hit, on);
+        let disc = if split {
+            let hit = cx.button(Btn::Hub(a), disc_r);
+            st.touch(Btn::Hub(a), hit, on)
+        } else {
+            t
+        };
         let body = t.rect(b, 0.055);
         face(cx, body, 15.0, t);
         // Icon in a disc that fills when the switch is on.
         let ic = pos2(body.min.x + 24.0, b.center().y);
-        shapes::circle(p, ic, 14.0 * (1.0 - 0.08 * t.down), mix(ink(0.07), accent(), t.on));
+        shapes::circle(p, ic, 14.0 * (1.0 - 0.08 * disc.down) + if split { 1.5 * disc.hover } else { 0.0 }, mix(ink(0.07), accent(), disc.on));
+        if split {
+            glyphs::draw(p, pos2(b.max.x - 13.0, b.center().y), 13.0, mix(faint(), fg(), t.hover), G::Right);
+        }
         let lit = accent();
         let dark_on_accent = lit.r() as u32 * 3 + lit.g() as u32 * 6 + lit.b() as u32 > 1500;
         let on_col = if dark_on_accent { Color32::from_gray(20) } else { Color32::WHITE };
-        glyphs::draw(p, ic, t.icon(16.0), if avail { mix(fg(), on_col, t.on) } else { faint() }, g);
+        glyphs::draw(p, ic, disc.icon(16.0), if avail { mix(fg(), on_col, disc.on) } else { faint() }, g);
         let x = b.min.x + 46.0;
-        mid(p, x, b.center().y - 9.0, line_max(p, name, semibold(13.5), if avail { fg() } else { faint() }, b.max.x - x - 6.0));
-        mid(p, x, b.center().y + 9.5, line_max(p, &state, regular(12.5), dim(), b.max.x - x - 6.0));
+        let room = b.max.x - x - if split { 22.0 } else { 6.0 };
+        mid(p, x, b.center().y - 9.0, line_max(p, name, semibold(13.5), if avail { fg() } else { faint() }, room));
+        mid(p, x, b.center().y + 9.5, line_max(p, &state, regular(12.5), dim(), room));
     }
     footer(cx, r, "", f, r.max.x);
 }
@@ -1008,11 +1046,10 @@ fn wrap(p: &Painter, text: &str, font: &egui::FontId, w: f32) -> Vec<(usize, usi
     out
 }
 
-/// A text box with its caret; `lines` = rows it shows. Returns nothing: clicks come back as
-/// `CalField`.
+/// A text box with its caret. A click on it comes back as `act`.
 #[allow(clippy::too_many_arguments)]
-fn text_box(cx: &mut Cx, r: Rect, b: &TextBox, hint: &str, field: Field, active: bool, f: &Frame, st: &mut PagesUi, wake: &mut Wake, multi: bool) {
-    let a = Btn::Hub(HubAction::CalField(field));
+fn text_box(cx: &mut Cx, r: Rect, b: &TextBox, hint: &str, act: HubAction, active: bool, f: &Frame, st: &mut PagesUi, wake: &mut Wake, multi: bool) {
+    let a = Btn::Hub(act);
     let hit = cx.button(a, r);
     let t = st.touch(a, hit, active);
     let rad = 12.0 * round_k().min(1.15);
@@ -1062,7 +1099,7 @@ fn reminder_form(cx: &mut Cx, r: Rect, f: &Frame, d: &Draft, st: &mut PagesUi, w
 
     // ---- title ----
     let tb = Rect::from_min_size(pos2(r.min.x, r.min.y + 32.0), vec2(r.width(), 38.0));
-    text_box(cx, tb, &d.title, "What should I remind you about?", Field::Title, d.field == Field::Title, f, st, wake, false);
+    text_box(cx, tb, &d.title, "What should I remind you about?", HubAction::CalField(Field::Title), d.field == Field::Title, f, st, wake, false);
     let c = count(d.title.count(), reminders::MAX_TITLE);
     mid(p, r.max.x - c.size().x, r.min.y + 13.0, c);
 
@@ -1086,7 +1123,7 @@ fn reminder_form(cx: &mut Cx, r: Rect, f: &Frame, d: &Draft, st: &mut PagesUi, w
     // ---- note ----
     let ny = ty + 22.0;
     let nb = Rect::from_min_max(pos2(r.min.x, ny), pos2(r.max.x, r.max.y - 58.0));
-    text_box(cx, nb, &d.note, "Notes (optional)", Field::Note, d.field == Field::Note, f, st, wake, true);
+    text_box(cx, nb, &d.note, "Notes (optional)", HubAction::CalField(Field::Note), d.field == Field::Note, f, st, wake, true);
     let c = count(d.note.count(), reminders::MAX_NOTE);
     mid(p, r.max.x - c.size().x, nb.max.y + 11.0, c);
 

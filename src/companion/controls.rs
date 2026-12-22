@@ -332,6 +332,7 @@ fn read_radios(s: &mut Controls) {
             _ => {}
         }
     }
+    s.wifi_name = if s.wifi == Some(true) { super::wifi::connected_name() } else { String::new() };
 }
 
 fn toggle_radio(kind: RadioKind) -> Result<(), String> {

@@ -7,7 +7,9 @@
 //!   lines to stdout (read by the installer); exit code = number of failures.
 //! * `--setup-admin job,…` (elevated helper, one UAC prompt): trust / untrust the menu
 //!   package certificate, Task Manager replacement on / off. Exit code = bit mask of failures.
-//! * `--uninstall [--quiet]`: what "Settings → Apps → RustTM → Uninstall" runs.
+//! * `--uninstall [--quiet]`: what "Settings → Apps → RustTM → Uninstall" runs. With
+//!   `--confirmed <pid>` (RustTM's own Settings page already asked) it waits for that window to
+//!   close instead of asking; `--delete-data` removes the settings and reminders as well.
 //!
 //! Also: `after_window_created`, which gives the main window its icons and handles
 //! `--minimized` (start minimized at sign-in without taking the focus).
@@ -37,6 +39,8 @@ pub const SETUP_FLAG: &str = "--setup";
 pub const SETUP_ADMIN_FLAG: &str = "--setup-admin";
 pub const UNINSTALL_FLAG: &str = "--uninstall";
 pub const QUIET_FLAG: &str = "--quiet";
+const CONFIRMED_FLAG: &str = "--confirmed";
+const DELETE_DATA_FLAG: &str = "--delete-data";
 
 /// Written by RustTM-Setup.exe, removed by `--uninstall`.
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RustTM";
@@ -65,7 +69,7 @@ pub fn run_cli() -> Option<i32> {
         return Some(setup(args.get(i + 1).map(String::as_str).unwrap_or("")));
     }
     if flag(UNINSTALL_FLAG).is_some() {
-        return Some(uninstall(flag(QUIET_FLAG).is_some()));
+        return Some(uninstall(&uninstall_opts(&args)));
     }
     None
 }
@@ -230,9 +234,52 @@ fn message(text: &str, style: MESSAGEBOX_STYLE) -> i32 {
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from("Uninstall RustTM"), style | MB_SETFOREGROUND).0 }
 }
 
-fn uninstall(quiet: bool) -> i32 {
-    let mut delete_settings = false;
-    if !quiet {
+#[derive(Debug, Default, PartialEq)]
+struct Uninstall {
+    /// No messages at all.
+    quiet: bool,
+    /// The RustTM window (process id) in which this was confirmed.
+    confirmed: Option<u32>,
+    delete_data: bool,
+}
+
+/// Anything that isn't exactly what `remove_app` passes means: ask.
+fn uninstall_opts(args: &[String]) -> Uninstall {
+    let at = |f: &str| args.iter().position(|a| a.eq_ignore_ascii_case(f));
+    let confirmed = at(CONFIRMED_FLAG).and_then(|i| args.get(i + 1)?.parse().ok());
+    Uninstall { quiet: at(QUIET_FLAG).is_some(), confirmed, delete_data: confirmed.is_some() && at(DELETE_DATA_FLAG).is_some() }
+}
+
+/// From the Settings page, after its confirmation: start the uninstaller as the normal user (it
+/// asks for administrator rights itself where it needs them). The caller then closes the window.
+pub fn remove_app(delete_data: bool) -> Result<(), String> {
+    // The installed copy can remove its own folder; a copy in another place only cleans up.
+    let exe = match shell::user_installed_exe().filter(|e| e.is_file()) {
+        Some(e) => e,
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    let mut args = format!("{UNINSTALL_FLAG} {CONFIRMED_FLAG} {}", std::process::id());
+    if delete_data {
+        args.push(' ');
+        args.push_str(DELETE_DATA_FLAG);
+    }
+    if crate::sys::winutil::run_as_user(&exe, &args) {
+        Ok(())
+    } else {
+        Err("Couldn't start the uninstaller. Try Windows Settings → Apps → RustTM → Uninstall.".into())
+    }
+}
+
+fn uninstall(o: &Uninstall) -> i32 {
+    let quiet = o.quiet;
+    let mut delete_settings = o.delete_data;
+    if let Some(pid) = o.confirmed {
+        // It saves its settings on the way out: only after that can they go.
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) && process_image(pid).as_deref().is_some_and(is_rusttm_exe) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    } else if !quiet {
         let ok = message(
             "Remove RustTM from this PC?\n\nThis removes the app, its shortcuts, its right-click menu entries, \
              the Dynamic Island and start with Windows. If RustTM replaces Task Manager, Windows Task Manager \
@@ -243,7 +290,7 @@ fn uninstall(quiet: bool) -> i32 {
             return 1;
         }
         delete_settings = message(
-            "Also delete your RustTM settings and 7-day usage history?\n\n(%APPDATA%\\RustTM)\n\nChoose No to keep \
+            "Also delete your RustTM settings, reminders, pinned clips and 7-day usage history?\n\n(%APPDATA%\\RustTM)\n\nChoose No to keep \
              them for a later reinstall.",
             MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2,
         ) == IDYES.0;
@@ -278,7 +325,14 @@ fn uninstall(quiet: bool) -> i32 {
         let _ = k.delete_value(shell::RUN_VALUE);
         let _ = k.delete_value(COMPANION_RUN_VALUE);
     }
-    // Crash logs.
+    // Crash logs and a downloaded update.
+    if let Some(d) = crate::sys::update::folder()
+        && d.is_dir()
+    {
+        let _ = std::fs::remove_dir_all(&d);
+        // Only goes when nothing else is in it.
+        let _ = d.parent().map(std::fs::remove_dir);
+    }
     let _ = std::fs::remove_file(std::env::temp_dir().join("RustTM-crash.log"));
     if shell::modern_menu_registered() || shell::modern_files().is_some() {
         step("Windows 11 right-click menu", shell::unregister_modern_menu().map(|_| ()));
@@ -511,6 +565,18 @@ fn start_minimized(hwnd: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uninstall_asks_unless_confirmed() {
+        let o = |s: &str| uninstall_opts(&s.split_whitespace().map(String::from).collect::<Vec<_>>());
+        assert_eq!(o("--uninstall"), Uninstall::default());
+        assert_eq!(o("--uninstall --quiet"), Uninstall { quiet: true, ..Default::default() });
+        assert_eq!(o("--uninstall --confirmed 42 --delete-data"), Uninstall { quiet: false, confirmed: Some(42), delete_data: true });
+        assert_eq!(o("--uninstall --confirmed 42"), Uninstall { confirmed: Some(42), ..Default::default() });
+        // Half a confirmation is none.
+        assert_eq!(o("--uninstall --confirmed --delete-data"), Uninstall::default());
+        assert_eq!(o("--uninstall --delete-data"), Uninstall::default());
+    }
 
     #[test]
     fn opts() {

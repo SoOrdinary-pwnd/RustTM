@@ -52,6 +52,8 @@ mod tasks;
 mod text;
 mod tools;
 mod weather;
+mod wifi;
+mod wifi_xml;
 mod wins;
 
 /// Entry point for `rusttm.exe --background`. Blocks until the companion exits.
@@ -78,6 +80,7 @@ pub fn autostart() {
 /// What the dock needs from Windows: the installed apps, their icons and programs.
 #[cfg(test)]
 pub fn selftest() {
+    wifi::selftest();
     let l = apps::installed_apps();
     let icons = l.iter().filter(|a| apps::icon(&a.target, 48).is_some()).count();
     let programs: Vec<_> = l.iter().filter_map(|a| apps::program_of(&a.target)).collect();

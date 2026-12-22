@@ -3,7 +3,7 @@
 
 use egui::{TextureId, Vec2};
 
-use super::reminders::{Calendar, Field};
+use super::reminders::{Calendar, Field, TextBox};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Page {
@@ -116,13 +116,37 @@ pub enum HubAction {
     CalSave,
     CalCancel,
     CalDelete(u64),
+    /// The Wi-Fi panel (inside Controls). Networks go by the id of their name.
+    WifiOpen,
+    WifiBack,
+    WifiScan,
+    /// A click on a network: join it, ask for its password, or show its details.
+    WifiPick(u64),
+    WifiInfo(u64),
+    WifiDrop,
+    WifiForget(u64),
+    /// Join by itself when in range, or not.
+    WifiAuto(u64),
+    WifiShare(u64),
+    WifiHidden,
+    WifiField(WifiField),
+    WifiShow,
+    WifiKeep,
+    WifiJoin,
+    WifiCopyKey,
+    /// Copy one line of the details.
+    WifiCopy(u8),
+    WifiHotspot,
+    WifiShareHotspot,
+    WifiSettings,
+    WifiLocation,
 }
 
 impl HubAction {
     /// Destructive: the first click arms it, the second one (within 3 s) does it.
     pub fn needs_confirm(self) -> bool {
         match self {
-            HubAction::EndTask(_) | HubAction::ClipClear | HubAction::CalDelete(_) => true,
+            HubAction::EndTask(_) | HubAction::ClipClear | HubAction::CalDelete(_) | HubAction::WifiForget(_) => true,
             HubAction::Tool(t) => t.needs_confirm(),
             _ => false,
         }
@@ -175,9 +199,197 @@ pub struct Controls {
     pub mic_muted: Option<bool>,
     pub brightness: Option<f32>,
     pub wifi: Option<bool>,
+    /// The network it is connected to (may be empty).
+    pub wifi_name: String,
     pub bluetooth: Option<bool>,
     pub dark: bool,
     pub power_mode: String,
+}
+
+// ---------------- Wi-Fi ----------------
+
+/// How a network is protected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sec {
+    #[default]
+    Open,
+    /// Open, but encrypted (OWE).
+    Owe,
+    Wep,
+    Wpa,
+    Wpa2,
+    Wpa3,
+    /// Signs in with an account: only Windows' own dialog can do that.
+    Work,
+}
+
+impl Sec {
+    pub fn label(self) -> &'static str {
+        match self {
+            Sec::Open => "Open, not encrypted",
+            Sec::Owe => "Open, encrypted",
+            Sec::Wep => "WEP (outdated)",
+            Sec::Wpa => "WPA (outdated)",
+            Sec::Wpa2 => "WPA2",
+            Sec::Wpa3 => "WPA3",
+            Sec::Work => "Work or school account",
+        }
+    }
+
+    pub fn needs_key(self) -> bool {
+        matches!(self, Sec::Wep | Sec::Wpa | Sec::Wpa2 | Sec::Wpa3)
+    }
+
+    /// Can this be a password of such a network?
+    pub fn key_ok(self, k: &str) -> bool {
+        let hex = |n: usize| k.len() == n && k.bytes().all(|b| b.is_ascii_hexdigit());
+        match self {
+            Sec::Wep => matches!(k.len(), 5 | 13) || hex(10) || hex(26),
+            Sec::Wpa3 => (1..=63).contains(&k.len()),
+            _ => (8..=63).contains(&k.len()) && k.bytes().all(|b| (32..127).contains(&b)) || hex(64),
+        }
+    }
+}
+
+pub const GHZ_2: u8 = 1;
+pub const GHZ_5: u8 = 2;
+pub const GHZ_6: u8 = 4;
+
+/// "2.4 / 5 GHz"
+pub fn bands_text(b: u8) -> String {
+    let v: Vec<&str> = [(GHZ_2, "2.4"), (GHZ_5, "5"), (GHZ_6, "6")].iter().filter(|x| b & x.0 != 0).map(|x| x.1).collect();
+    if v.is_empty() { String::new() } else { format!("{} GHz", v.join(" / ")) }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WifiNet {
+    pub id: u64,
+    pub name: String,
+    /// 0..=100
+    pub signal: u8,
+    pub sec: Sec,
+    pub saved: bool,
+    /// Joins by itself when in range.
+    pub auto: bool,
+    pub connected: bool,
+    pub in_range: bool,
+    pub bands: u8,
+    /// Why the last try to join it failed.
+    pub error: String,
+}
+
+/// The connection in use.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WifiLink {
+    pub ip: String,
+    pub gateway: String,
+    pub dns: String,
+    pub mac: String,
+    /// Mbps the card and the router have agreed on.
+    pub down: u32,
+    pub up: u32,
+    /// "Wi-Fi 6"
+    pub standard: String,
+    pub band: u8,
+    pub channel: u32,
+}
+
+impl WifiLink {
+    /// (what, value) for the details, in order; unknown ones are left out.
+    pub fn lines(&self) -> Vec<(&'static str, String)> {
+        let speed = match (self.down, self.up) {
+            (0, 0) => String::new(),
+            (d, u) if d == u => format!("{d} Mbps"),
+            (d, u) => format!("{d} Mbps down, {u} up"),
+        };
+        let band = bands_text(self.band);
+        let band = if self.channel > 0 { format!("{band}, channel {}", self.channel) } else { band };
+        let all = [
+            ("IP address", self.ip.clone()),
+            ("Router", self.gateway.clone()),
+            ("DNS", self.dns.clone()),
+            ("Link speed", speed),
+            ("Band", band),
+            ("Standard", self.standard.clone()),
+            ("MAC address", self.mac.clone()),
+        ];
+        all.into_iter().filter(|l| !l.1.is_empty()).collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hotspot {
+    pub on: bool,
+    pub busy: bool,
+    pub name: String,
+    pub clients: u32,
+}
+
+/// Name, password and QR code of a network, while they are on screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Share {
+    pub name: String,
+    /// `None`: Windows only gives it to an administrator.
+    pub key: Option<String>,
+    pub open: bool,
+    /// Side in modules, and which ones are dark.
+    pub qr: Option<(usize, Vec<bool>)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wifi {
+    /// Read at least once.
+    pub ready: bool,
+    pub adapter: bool,
+    pub on: bool,
+    /// Windows hides networks from apps that may not know the location.
+    pub denied: bool,
+    /// Windows is asking the user about that right now.
+    pub asking: bool,
+    pub scanning: bool,
+    /// The network being joined.
+    pub busy: Option<u64>,
+    pub nets: Vec<WifiNet>,
+    pub link: Option<WifiLink>,
+    pub hotspot: Option<Hotspot>,
+    pub share: Option<Share>,
+}
+
+impl Wifi {
+    pub fn net(&self, id: u64) -> Option<&WifiNet> {
+        self.nets.iter().find(|n| n.id == id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WifiView {
+    #[default]
+    Closed,
+    List,
+    /// Asks for the password.
+    Key(u64),
+    Hidden,
+    Info(u64),
+    Share,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WifiField {
+    Name,
+    #[default]
+    Key,
+}
+
+/// What is being typed or shown in the panel.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WifiForm {
+    pub view: WifiView,
+    pub name: TextBox,
+    pub key: TextBox,
+    pub field: WifiField,
+    /// Password readable.
+    pub show: bool,
+    pub auto: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -220,30 +432,21 @@ pub struct HubView<'a> {
     pub selected: usize,
     pub indexing: bool,
     pub calendar: Option<&'a Calendar>,
+    pub wifi: &'a Wifi,
+    pub wifi_form: &'a WifiForm,
     /// Short result message ("Copied", "Freed 120 MB" …).
     pub note: Option<&'a str>,
 }
 
 impl Default for HubView<'_> {
     fn default() -> Self {
-        static NONE: Controls = Controls {
-            volume: None,
-            muted: false,
-            output: String::new(),
-            outputs: 0,
-            mic_muted: None,
-            brightness: None,
-            wifi: None,
-            bluetooth: None,
-            dark: false,
-            power_mode: String::new(),
-        };
+        static NONE: std::sync::LazyLock<(Controls, Wifi, WifiForm)> = std::sync::LazyLock::new(Default::default);
         HubView {
             tasks: &[],
             by_memory: false,
             clips: &[],
             clip_on: true,
-            controls: &NONE,
+            controls: &NONE.0,
             awake: false,
             timer: None,
             query: "",
@@ -252,6 +455,8 @@ impl Default for HubView<'_> {
             selected: 0,
             indexing: false,
             calendar: None,
+            wifi: &NONE.1,
+            wifi_form: &NONE.2,
             note: None,
         }
     }
