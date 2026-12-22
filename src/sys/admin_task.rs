@@ -13,7 +13,7 @@
 //! free. So the task runs the copy in `C:\Program Files\RustTM` (writable by administrators
 //! only, the same copy the Task Manager replacement uses), refreshed each time the task is
 //! created. And only a few harmless arguments are taken from the (user-writable) hand-off
-//! file: `--minimized`, `--elevated`, `--page <name>` and `--locks <path>`.
+//! file: `--minimized`, `--elevated`, `--page <name>`, `--locks <path>` and `--flush-dns`.
 //!
 //! If anything fails (task deleted, Task Scheduler off) RustTM simply opens normally.
 
@@ -143,7 +143,7 @@ fn allowed_args(raw: Vec<String>) -> Vec<String> {
     while let Some(a) = it.next() {
         let lower = a.to_ascii_lowercase();
         match lower.as_str() {
-            "--minimized" | "--elevated" => out.push(a),
+            "--minimized" | "--elevated" | super::dns::FLUSH_FLAG => out.push(a),
             "--page" => {
                 if let Some(p) = it.next()
                     && super::launch_args::PAGES.contains(&p.to_ascii_lowercase().as_str())
@@ -238,6 +238,7 @@ mod tests {
         assert_eq!(allowed_args(v(&["--minimized", "--setup-admin", "taskmgr"])), v(&["--minimized"]));
         assert_eq!(allowed_args(v(&["--page", "settings", "--page", "evil"])), v(&["--page", "settings"]));
         assert_eq!(allowed_args(v(&["--uninstall", "--quiet"])), Vec::<String>::new());
+        assert_eq!(allowed_args(v(&["--flush-dns", "--clean-temp", "windows"])), v(&["--flush-dns"]));
     }
 
     #[test]

@@ -35,6 +35,7 @@ pub fn run(t: Tool, note: impl Fn(String) + Send + 'static) {
                 match t {
                     Tool::CleanTemp => "Cleaning…",
                     Tool::RestartExplorer => "Restarting the taskbar…",
+                    Tool::FlushDns => "Clearing the DNS cache…",
                     _ => "Working…",
                 }
                 .into(),
@@ -51,9 +52,7 @@ pub fn run(t: Tool, note: impl Fn(String) + Send + 'static) {
                         }
                     }
                     Tool::RestartExplorer => shell_integration::restart_explorer().map(|_| "Taskbar restarted".into()).unwrap_or_else(|e| e),
-                    _ => winutil::run_hidden("ipconfig", &["/flushdns"])
-                        .map(|_| "DNS cache cleared".into())
-                        .unwrap_or_else(|e| format!("Couldn't clear the DNS cache: {e}")),
+                    _ => crate::sys::dns::request_flush().unwrap_or_else(|e| e),
                 });
             });
         }

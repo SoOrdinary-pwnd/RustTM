@@ -181,6 +181,9 @@ pub fn run_cli() -> Option<i32> {
     if let Some(i) = args.iter().position(|a| a.eq_ignore_ascii_case(CLEAN_TEMP_FLAG)) {
         return Some(crate::sys::tempclean::run_cli(args.get(i + 1).map(String::as_str)));
     }
+    if args.iter().any(|a| a == crate::sys::dns::FLUSH_FLAG) {
+        return Some(crate::sys::dns::run_cli());
+    }
     None
 }
 

@@ -244,6 +244,12 @@ fn settings_survive_saving() {
 
 #[test]
 #[ignore]
+fn dns_flush_answer() {
+    dns::selftest();
+}
+
+#[test]
+#[ignore]
 fn graphics_memory_is_the_whole_cards() {
     use sysinfo::Gpus;
     let gpus = Gpus::new_with_refreshed_list().unwrap();

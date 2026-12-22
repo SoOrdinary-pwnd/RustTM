@@ -383,7 +383,9 @@ pub fn search_online(term: &str) {
 pub fn run_hidden(program: &str, args: &[&str]) -> std::io::Result<String> {
     let out = Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).output()?;
     if !out.status.success() {
-        return Err(std::io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));
+        // Some of Windows' own tools explain themselves on stdout.
+        let why = [&out.stderr, &out.stdout].map(|b| String::from_utf8_lossy(b).trim().to_string());
+        return Err(std::io::Error::other(why.into_iter().find(|w| !w.is_empty()).unwrap_or_default()));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
