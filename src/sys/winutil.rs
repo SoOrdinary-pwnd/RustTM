@@ -432,3 +432,13 @@ fn shell_execute_as_user(file: &str, args: &str, dir: &str) -> windows::core::Re
         r
     }
 }
+
+/// Windows 11 (build 22000) or later.
+pub fn is_windows_11() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion")
+        .and_then(|k| k.get_value::<String, _>("CurrentBuildNumber"))
+        .is_ok_and(|b| b.parse::<u32>().is_ok_and(|b| b >= 22000))
+}

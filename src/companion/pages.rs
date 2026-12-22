@@ -53,9 +53,10 @@ impl Touch {
         Rect::from_center_size(r.center(), r.size() * (1.0 - depth * self.down))
     }
 
-    /// Icon size: a touch larger under the pointer, smaller while pressed.
+    /// Icon size: smaller while pressed. (Not larger under the pointer: at its own size an icon
+    /// sits on whole pixels and is sharpest.)
     fn icon(self, size: f32) -> f32 {
-        size * (1.0 + 0.06 * self.hover - 0.14 * self.down)
+        size * (1.0 - 0.14 * self.down)
     }
 }
 

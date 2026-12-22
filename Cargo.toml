@@ -36,11 +36,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 # The main window's HWND (taskbar icon / start minimized).
 raw-window-handle = "0.6"
 
+windows-numerics = "0.3"
+
 [dependencies.windows]
 version = "0.62"
 features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_System_Threading",
     "Win32_System_Services",
     "Win32_UI_WindowsAndMessaging",
@@ -57,6 +60,18 @@ features = [
     "Win32_System_Variant",
     "Win32_System_RestartManager",
     "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Foundation_Numerics",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_DirectComposition",
+    "Win32_UI_Accessibility",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_Xps",
     "Win32_UI_Shell_PropertiesSystem",
     "Foundation",
     "Foundation_Collections",

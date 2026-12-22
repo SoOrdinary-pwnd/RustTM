@@ -11,8 +11,8 @@ use windows::Win32::System::Threading::{GetCurrentThreadId, GetProcessTimes, Ope
 use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
-    WM_USER, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetWindowThreadProcessId, IsIconic, IsZoomed, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_HOTKEY, WM_QUIT,
+    WM_USER, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 
 /// PID of the foreground window if it covers its whole monitor (exclusive or borderless
@@ -48,6 +48,10 @@ pub fn fullscreen_foreground() -> Option<u32> {
         let exact = r == m;
         let covers = r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
         if !(exact || (covers && !has_caption)) {
+            return None;
+        }
+        // An ordinary maximised window fills the screen as well when no taskbar takes room.
+        if IsZoomed(hwnd).as_bool() && style & WS_THICKFRAME.0 != 0 {
             return None;
         }
         let mut pid = 0u32;

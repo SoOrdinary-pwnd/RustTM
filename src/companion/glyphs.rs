@@ -46,6 +46,7 @@ pub enum G {
     Right,
     Plus,
     Minus,
+    Up,
 }
 
 struct Pen<'a> {
@@ -53,11 +54,25 @@ struct Pen<'a> {
     o: Pos2,
     k: f32,
     s: Stroke,
+    /// Straight lines are laid on whole pixels (all icons then look equally sharp): pixels per
+    /// point, and where in a pixel a line's middle belongs. `None` while an icon changes size.
+    grid: Option<(f32, f32)>,
 }
 
 impl Pen<'_> {
     fn at(&self, x: f32, y: f32) -> Pos2 {
-        pos2(self.o.x + x * self.k, self.o.y + y * self.k)
+        let q = pos2(self.o.x + x * self.k, self.o.y + y * self.k);
+        match self.grid {
+            Some((ppp, mid)) => {
+                let f = |v: f32| ((v * ppp - mid).round() + mid) / ppp;
+                pos2(f(q.x), f(q.y))
+            }
+            None => q,
+        }
+    }
+    /// Round shapes keep their exact place: snapping their points would make them bumpy.
+    fn exact(&self) -> Self {
+        Pen { grid: None, ..*self }
     }
     fn line(&self, pts: &[(f32, f32)]) {
         self.p.add(Shape::line(pts.iter().map(|&(x, y)| self.at(x, y)).collect(), self.s));
@@ -73,10 +88,11 @@ impl Pen<'_> {
     }
     /// Arc from `a0` to `a1` (degrees, clockwise from the right).
     fn arc(&self, x: f32, y: f32, r: f32, a0: f32, a1: f32) {
+        let c = self.at(x, y);
         let pts: Vec<Pos2> = (0..=14)
             .map(|i| {
                 let a = (a0 + (a1 - a0) * i as f32 / 14.0) * PI / 180.0;
-                self.at(x + r * a.cos(), y + r * a.sin())
+                pos2(c.x + r * self.k * a.cos(), c.y + r * self.k * a.sin())
             })
             .collect();
         self.p.add(Shape::line(pts, self.s));
@@ -94,7 +110,13 @@ impl Pen<'_> {
 /// Draw `g` centred on `c`, `size` points wide.
 pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
     let k = size / 24.0;
-    let d = Pen { p, o: pos2(c.x - 12.0 * k, c.y - 12.0 * k), k, s: Stroke::new((1.9 * k).max(1.2), col) };
+    let w = (1.9 * k).max(1.2);
+    let ppp = p.pixels_per_point();
+    // Resting sizes are round numbers; anything else is an icon being pressed.
+    let still = (size * 4.0 - (size * 4.0).round()).abs() < 0.01;
+    let mid = if ((w * ppp).round() as i32).max(1) % 2 == 1 { 0.5 } else { 0.0 };
+    let d = Pen { p, o: pos2(c.x - 12.0 * k, c.y - 12.0 * k), k, s: Stroke::new(w, col), grid: still.then_some((ppp, mid)) };
+    let e = d.exact();
     match g {
         G::Home => {
             d.line(&[(3.0, 11.5), (12.0, 4.0), (21.0, 11.5)]);
@@ -111,8 +133,7 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
             d.rect(5.0, 5.0, 19.0, 21.0, 2.5);
             d.rect(9.0, 3.0, 15.0, 7.0, 1.5);
             if g == G::Paste {
-                d.line(&[(12.0, 10.5), (12.0, 17.0)]);
-                d.line(&[(9.2, 14.4), (12.0, 17.2), (14.8, 14.4)]);
+                d.line(&[(8.7, 12.5), (12.0, 16.0), (15.3, 12.5)]);
             } else {
                 d.line(&[(8.5, 12.0), (15.5, 12.0)]);
                 d.line(&[(8.5, 16.0), (13.5, 16.0)]);
@@ -124,10 +145,11 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
             }
         }
         G::Sliders => {
-            for (y, x) in [(6.0, 15.0), (12.0, 8.0), (18.0, 13.0)] {
-                d.line(&[(3.0, y), (x - 2.4, y)]);
-                d.line(&[(x + 2.4, y), (21.0, y)]);
-                d.ring(x, y, 2.4);
+            // Two tracks with solid knobs: small rings would run into each other.
+            for (y, x) in [(7.5, 15.5), (16.5, 8.5)] {
+                d.line(&[(3.0, y), (21.0, y)]);
+                let c = d.at(x, y);
+                d.p.circle_filled(c, 3.3 * d.k, d.s.color);
             }
         }
         G::Speaker | G::Muted => {
@@ -152,19 +174,18 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
             d.ring(12.0, 12.0, 4.0);
             for i in 0..8 {
                 let a = i as f32 * PI / 4.0;
-                d.line(&[(12.0 + 7.0 * a.cos(), 12.0 + 7.0 * a.sin()), (12.0 + 9.5 * a.cos(), 12.0 + 9.5 * a.sin())]);
+                e.line(&[(12.0 + 7.0 * a.cos(), 12.0 + 7.0 * a.sin()), (12.0 + 9.5 * a.cos(), 12.0 + 9.5 * a.sin())]);
             }
         }
         G::Moon => {
-            // One closed outline: most of a big circle, then back along a smaller one, so the
-            // two horns meet in clean points.
+            // Two open arcs that end in the same two points. (As one closed line the sharp
+            // horns could shoot off as spikes.)
             let on = |x: f32, y: f32, r: f32, a: f32| {
                 let a = a * PI / 180.0;
                 (x + r * a.cos(), y + r * a.sin())
             };
-            let outer = (0..=40).map(|i| on(12.0, 12.0, 8.6, 5.0 + 260.0 * i as f32 / 40.0));
-            let inner = (1..24).map(|i| on(16.6, 7.4, 6.67, 216.5 - 163.0 * i as f32 / 24.0));
-            d.closed(&outer.chain(inner).collect::<Vec<_>>());
+            e.line(&(0..=40).map(|i| on(12.0, 12.0, 8.6, 5.0 + 260.0 * i as f32 / 40.0)).collect::<Vec<_>>());
+            e.line(&(0..=24).map(|i| on(16.6, 7.4, 6.67, 216.5 - 163.0 * i as f32 / 24.0)).collect::<Vec<_>>());
         }
         G::Wifi => {
             for r in [5.0, 9.5, 14.0] {
@@ -203,22 +224,20 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
         }
         G::Broom => {
             d.line(&[(19.5, 3.5), (12.5, 11.0)]);
-            d.closed(&[(9.5, 9.0), (15.0, 14.5), (10.5, 20.5), (3.5, 13.5)]);
-            d.line(&[(7.0, 17.0), (9.5, 14.0)]);
+            e.closed(&[(9.5, 9.0), (15.0, 14.5), (10.0, 21.0), (3.0, 14.0)]);
         }
         G::Bin => {
             d.line(&[(4.0, 7.0), (20.0, 7.0)]);
             d.line(&[(9.0, 7.0), (9.0, 4.0), (15.0, 4.0), (15.0, 7.0)]);
             d.line(&[(6.0, 7.0), (7.0, 20.5), (17.0, 20.5), (18.0, 7.0)]);
-            d.line(&[(10.3, 11.0), (10.3, 16.5)]);
-            d.line(&[(13.7, 11.0), (13.7, 16.5)]);
+            d.line(&[(12.0, 11.0), (12.0, 16.5)]);
         }
         G::Refresh => super::icons::restart(p, c, size * 0.8, col),
         G::Globe | G::Link => {
-            d.ring(12.0, 12.0, 8.5);
-            d.line(&[(3.5, 12.0), (20.5, 12.0)]);
-            d.arc(4.5, 12.0, 11.35, -48.5, 48.5);
-            d.arc(19.5, 12.0, 11.35, 131.5, 228.5);
+            e.ring(12.0, 12.0, 8.5);
+            e.line(&[(3.5, 12.0), (20.5, 12.0)]);
+            e.arc(4.5, 12.0, 11.35, -48.5, 48.5);
+            e.arc(19.5, 12.0, 11.35, 131.5, 228.5);
         }
         G::Doc => {
             d.closed(&[(5.5, 3.0), (14.0, 3.0), (18.5, 7.5), (18.5, 21.0), (5.5, 21.0)]);
@@ -239,11 +258,11 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
             d.line(&[(5.0, 15.0), (19.0, 15.0)]);
         }
         G::Gear => {
-            d.ring(12.0, 12.0, 3.0);
-            d.ring(12.0, 12.0, 7.0);
+            d.dot(12.0, 12.0, 2.3);
+            d.ring(12.0, 12.0, 6.4);
             for i in 0..8 {
                 let a = i as f32 * PI / 4.0;
-                d.line(&[(12.0 + 7.0 * a.cos(), 12.0 + 7.0 * a.sin()), (12.0 + 9.8 * a.cos(), 12.0 + 9.8 * a.sin())]);
+                e.line(&[(12.0 + 6.4 * a.cos(), 12.0 + 6.4 * a.sin()), (12.0 + 9.8 * a.cos(), 12.0 + 9.8 * a.sin())]);
             }
         }
         G::Image => {
@@ -266,6 +285,7 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
         }
         G::Left => d.line(&[(14.5, 6.0), (8.5, 12.0), (14.5, 18.0)]),
         G::Right => d.line(&[(9.5, 6.0), (15.5, 12.0), (9.5, 18.0)]),
+        G::Up => d.line(&[(5.5, 15.0), (12.0, 8.5), (18.5, 15.0)]),
         G::Plus | G::Minus => {
             d.line(&[(5.5, 12.0), (18.5, 12.0)]);
             if g == G::Plus {

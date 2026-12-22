@@ -64,7 +64,9 @@ fn friendly(msg: String, pid: u32) -> String {
 
 pub fn kill(pid: u32) -> Result<(), String> {
     let h = open(pid, PROCESS_TERMINATE)?;
-    unsafe { TerminateProcess(h.0, 1) }.map_err(|e| friendly(e.message(), pid))
+    unsafe { TerminateProcess(h.0, 1) }.map_err(|e| friendly(e.message(), pid))?;
+    super::taskbar::rescue();
+    Ok(())
 }
 
 pub fn suspend(pid: u32) -> Result<(), String> {

@@ -23,7 +23,7 @@ pub fn start_minimized() -> bool {
 }
 
 /// Page names accepted by `--page`.
-pub const PAGES: &[&str] = &["processes", "performance", "services", "startup", "gaming", "tools", "settings", "island"];
+pub const PAGES: &[&str] = &["processes", "performance", "services", "startup", "gaming", "tools", "settings", "island", "dock"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -44,7 +44,7 @@ pub fn page_from_name(name: &str) -> Option<crate::ui::Page> {
         "gaming" => Page::Gaming,
         "tools" => Page::Tools,
         // "island" is the Dynamic Island card of the Settings page.
-        "settings" | "island" => Page::Settings,
+        "settings" | "island" | "dock" => Page::Settings,
         _ => return None,
     })
 }

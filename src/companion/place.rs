@@ -74,12 +74,20 @@ impl Placement {
         }
     }
 
-    /// The pinned point on screen (physical pixels).
-    pub fn point(&self, wa: Area, scale: f32) -> (i32, i32) {
-        let g = EDGE_GAP * scale;
+    /// Sides it is docked to: left, top, right, bottom.
+    pub fn sides(&self) -> [bool; 4] {
+        let (x, y) = self.frac();
+        let free = self.dock == Dock::Free;
+        [!free && x == 0.0, !free && y == 0.0, !free && x == 1.0, !free && y == 1.0]
+    }
+
+    /// The pinned point on screen (physical pixels). `flush`: sides (left, top, right, bottom)
+    /// it touches; the others keep their gap.
+    pub fn point(&self, wa: Area, scale: f32, flush: [bool; 4]) -> (i32, i32) {
+        let g = flush.map(|f| if f { 0.0 } else { EDGE_GAP * scale });
         let x = wa.left as f32 + self.fx.clamp(0.0, 1.0) * wa.w();
         let y = wa.top as f32 + self.fy.clamp(0.0, 1.0) * wa.h();
-        let (l, t, r, b) = (wa.left as f32 + g, wa.top as f32 + g, wa.right as f32 - g, wa.bottom as f32 - g);
+        let (l, t, r, b) = (wa.left as f32 + g[0], wa.top as f32 + g[1], wa.right as f32 - g[2], wa.bottom as f32 - g[3]);
         let (px, py) = match self.dock {
             Dock::Top => (x, t),
             Dock::Bottom => (x, b),
@@ -144,14 +152,18 @@ mod tests {
         let p = Placement::snap((1300, 10), (1290, 30), wa, 1.0);
         assert_eq!(p.dock, Dock::Top);
         assert_eq!(p.fx, 0.5);
-        assert_eq!(p.point(wa, 1.0), (1280, 8));
+        assert_eq!(p.point(wa, 1.0, [false; 4]), (1280, 8));
+        assert_eq!(p.sides(), [false, true, false, false]);
+        assert_eq!(p.point(wa, 1.0, p.sides()), (1280, 0));
         let p = Placement::snap((5, 700), (100, 700), wa, 1.0);
         assert_eq!(p.dock, Dock::Left);
         assert!(p.side());
         let p = Placement::snap((2555, 1395), (2400, 1380), wa, 1.0);
         assert_eq!(p.dock, Dock::BottomRight);
+        assert_eq!(p.sides(), [false, false, true, true]);
         let p = Placement::snap((900, 800), (900, 800), wa, 1.0);
         assert_eq!(p.dock, Dock::Free);
         assert_eq!(p.frac(), (0.5, 1.0));
+        assert_eq!(p.sides(), [false; 4]);
     }
 }

@@ -94,6 +94,8 @@ pub struct View<'a> {
     pub anchor_frac: Vec2,
     /// Where the pill may go (window coordinates, inside the work area).
     pub bounds: Rect,
+    /// Screen edges it grows out of like a phone's notch: left, top, right, bottom.
+    pub flush: [bool; 4],
     /// Height of the work area (points): the open card is made to fit in it.
     pub screen_h: f32,
     /// Leaving (or appearing): 0 = fully here, 1 = gone.
@@ -247,6 +249,9 @@ pub struct IslandUi {
     hold_until: f64,
     /// The previous frame was part of an animation.
     was_moving: bool,
+    /// How much it has grown together with the screen edge, and with which.
+    notch: Spring,
+    notch_sides: [bool; 4],
 }
 
 impl IslandUi {
@@ -669,6 +674,30 @@ fn place(v: &View, size: Vec2) -> Rect {
     r
 }
 
+/// Where the island curves out into the screen edge: the corner, and the way the curve goes
+/// (away from the island along the edge, and away from the edge).
+fn ears(r: Rect, sides: [bool; 4]) -> Vec<(Pos2, Vec2)> {
+    let [l, t, ri, b] = sides;
+    let mut v = Vec::new();
+    for (on, y, down) in [(t, r.min.y, 1.0), (b, r.max.y, -1.0)] {
+        if on && !l {
+            v.push((pos2(r.min.x, y), vec2(-1.0, down)));
+        }
+        if on && !ri {
+            v.push((pos2(r.max.x, y), vec2(1.0, down)));
+        }
+    }
+    for (on, x, out) in [(l, r.min.x, 1.0), (ri, r.max.x, -1.0)] {
+        if on && !t {
+            v.push((pos2(x, r.min.y), vec2(out, -1.0)));
+        }
+        if on && !b {
+            v.push((pos2(x, r.max.y), vec2(out, 1.0)));
+        }
+    }
+    v
+}
+
 // ------------------------------------------------------------------------------------------
 // the frame
 
@@ -771,14 +800,31 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
     let rk = round_k();
     let col_radius = size.min_elem().min(st.cw.value.min(st.ch.value)) / 2.0 * rk.clamp(0.45, 1.0);
     let radius = lerp(col_radius, R_EXP * rk, t.clamp(0.0, 1.0)).min(size.min_elem() / 2.0);
+    let flush = v.flush.contains(&true);
+    if flush {
+        if st.notch_sides != v.flush {
+            st.notch.snap(0.0);
+        }
+        st.notch_sides = v.flush;
+    }
+    st.notch.target = if flush { 1.0 } else { 0.0 };
+    moving |= st.notch.update(dt, 0.36, 0.9, 0.004);
+    let notch = st.notch.value.max(0.0);
+    let ear = lerp(8.0, 15.0, t.clamp(0.0, 1.0)) * rk.clamp(0.6, 1.2) * notch;
     out.pill = pill;
     out.expanded = st.expanded;
     // Room for the largest shape plus a spring overshoot.
     let big = col.max(exp).max(vec2(st.ew.value, st.eh.value));
-    out.needed = (big * 1.04 + Vec2::splat(MARGIN * 2.0 + 2.0)).ceil();
+    out.needed = (big * 1.04 + Vec2::splat(MARGIN * 2.0 + 2.0 + if flush { 40.0 } else { 0.0 })).ceil();
 
     // ---- background ----
-    let pts = shapes::squircle(pill, radius, ppp);
+    // Grown out of the edge: the body carries on past it, so that side has no corners.
+    let mut body = pill;
+    let past = (radius * 1.6 + 2.0) * notch;
+    let [l, tp, r, b] = st.notch_sides.map(|s| if s { past } else { 0.0 });
+    body.min -= vec2(l, tp);
+    body.max += vec2(r, b);
+    let pts = shapes::squircle(body, radius, ppp);
     let open = t;
     let mut bg = shapes::fill_convex(&pts, Fill::Color(island_bg()), ppp);
     // Same gradient as the main window; the anti-aliasing feather keeps its transparency.
@@ -789,7 +835,18 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
         }
     }
     base.add(Shape::mesh(bg));
-    base.add(Shape::mesh(shapes::inner_ring(&pts, 1.0 / ppp, ink(0.11), ppp)));
+    // The outline stops where the curve into the edge begins.
+    let mut lined = base.clip_rect().intersect(body.expand(2.0));
+    let [l, tp, r, b] = st.notch_sides.map(|s| if s && notch > 0.0 { ear } else { f32::NEG_INFINITY });
+    lined.min = lined.min.max(pill.min + vec2(l, tp));
+    lined.max = lined.max.min(pill.max - vec2(r, b));
+    base.with_clip_rect(lined).add(Shape::mesh(shapes::inner_ring(&pts, 1.0 / ppp, ink(0.11), ppp)));
+    if ear > 0.5 {
+        for (c, dir) in ears(pill, st.notch_sides) {
+            let at = (c - pill.min) / pill.size().max(vec2(1.0, 1.0));
+            base.add(Shape::mesh(shapes::fillet(c, dir, ear, island_bg_at(at.x, at.y, open), ppp)));
+        }
+    }
 
     let painter = base.with_clip_rect(pill.shrink(0.5).intersect(base.clip_rect()));
     let orient_fade = smoothstep(0.08, 0.3, (now - st.orient_at) as f32);

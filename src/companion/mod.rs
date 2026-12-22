@@ -13,7 +13,11 @@ mod apps;
 pub mod config;
 mod clips;
 mod controls;
+mod dock;
+mod dock_ui;
 mod fonts;
+mod genie;
+mod glass;
 mod glyphs;
 mod host;
 mod hub;
@@ -36,6 +40,8 @@ mod reminders;
 mod search;
 mod settings;
 mod shapes;
+mod start;
+mod start_ui;
 mod state;
 mod stats;
 mod surface;
@@ -43,6 +49,7 @@ mod tasks;
 mod text;
 mod tools;
 mod weather;
+mod wins;
 
 /// Entry point for `rusttm.exe --background`. Blocks until the companion exits.
 pub fn run() {

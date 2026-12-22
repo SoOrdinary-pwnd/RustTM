@@ -57,6 +57,65 @@ pub struct IslandSpot {
     pub place: Placement,
 }
 
+/// The glass dock. Off until switched on: it takes the Windows taskbar's place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockCfg {
+    pub on: bool,
+    /// Icon size in points ([`DOCK_MIN`]..=[`DOCK_MAX`]); smaller when they wouldn't fit.
+    pub size: u8,
+    pub start: bool,
+    pub search: bool,
+    /// The up arrow: apps running in the background.
+    pub background: bool,
+    /// Quick controls, with the battery on laptops.
+    pub status: bool,
+    pub time: bool,
+    pub date: bool,
+    pub desktop: bool,
+    /// Icons grow under the pointer.
+    pub magnify: bool,
+    /// Windows pour out of their icon and back into it.
+    pub genie: bool,
+    /// Slide away until the pointer touches the bottom of the screen.
+    pub auto_hide: bool,
+    /// RustTM's own Start menu instead of Windows' one.
+    pub own_start: bool,
+    /// Apps pinned in it; `None` = not set up yet.
+    pub start_pins: Option<Vec<Shortcut>>,
+    /// RustTM was given its place in the dock (once: it can be unpinned like any other app).
+    pub rusttm_added: bool,
+    /// `None` = not set up yet: starts with what is pinned to the Windows taskbar.
+    pub pins: Option<Vec<Shortcut>>,
+}
+
+pub const DOCK_MIN: u8 = 32;
+pub const DOCK_MAX: u8 = 72;
+pub const MAX_PINS: usize = 40;
+
+impl Default for DockCfg {
+    fn default() -> Self {
+        Self {
+            on: false,
+            size: 46,
+            start: true,
+            search: true,
+            background: true,
+            status: true,
+            time: true,
+            date: true,
+            desktop: true,
+            magnify: true,
+            genie: true,
+            auto_hide: false,
+            own_start: true,
+            start_pins: None,
+            rusttm_added: false,
+            pins: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -103,6 +162,9 @@ pub struct Config {
     pub show_date: bool,
     /// Dates as MM/DD/YYYY instead of DD/MM/YYYY.
     pub month_first: bool,
+    /// At a screen edge the island grows out of the edge, like a phone's notch.
+    pub notch: bool,
+    pub dock: DockCfg,
 }
 
 impl Default for Config {
@@ -135,6 +197,8 @@ impl Default for Config {
             search_key: "alt".into(),
             show_date: true,
             month_first: false,
+            notch: true,
+            dock: DockCfg::default(),
         }
     }
 }

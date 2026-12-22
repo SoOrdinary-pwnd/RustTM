@@ -24,6 +24,10 @@ fn main() -> eframe::Result {
     if let Some(code) = setup::run_cli() {
         std::process::exit(code);
     }
+    // Brings Windows' taskbar back if the companion (and its dock) ever dies.
+    if let Some(code) = sys::taskbar::run_guard() {
+        std::process::exit(code);
+    }
     // Elevated helper for "Replace Task Manager": do that one job and exit (no window).
     if let Some(code) = sys::taskmgr_hook::run_cli() {
         std::process::exit(code);
@@ -46,6 +50,9 @@ fn main() -> eframe::Result {
     let Some(_guard) = sys::instance::acquire(TITLE, std::env::args().any(|a| a == "--elevated")) else {
         return Ok(());
     };
+    if sys::taskbar::hidden() && !sys::companion::is_running() {
+        sys::taskbar::restore();
+    }
     // At sign-in (Run entry "rusttm.exe --minimized"): start as a taskbar button, no focus steal.
     let minimized = sys::launch_args::start_minimized();
 

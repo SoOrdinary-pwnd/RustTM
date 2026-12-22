@@ -176,6 +176,8 @@ fn tick_inner(app: &mut RustTm, st: &mut State, ctx: &egui::Context) {
                     app.page = p;
                     if name == "island" {
                         super::settings_page::jump_to(ctx, super::settings_page::ISLAND_CARD);
+                    } else if name == "dock" {
+                        super::settings_page::jump_to(ctx, "Use the dock instead of the taskbar");
                     }
                 }
             }

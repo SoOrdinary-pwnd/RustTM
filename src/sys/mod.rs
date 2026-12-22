@@ -15,4 +15,5 @@ pub mod proc_ops;
 pub mod services;
 pub mod startup;
 pub mod companion;
+pub mod taskbar;
 pub mod winutil;

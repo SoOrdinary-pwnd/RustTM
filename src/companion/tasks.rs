@@ -2,7 +2,7 @@
 //! the thread sleeps and holds no process data.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -87,11 +87,14 @@ fn sample(sys: &mut System, names: &mut HashMap<PathBuf, String>, rows: &Mutex<V
             id: track_key(&key, "", ""),
             name: file.trim_end_matches(".exe").to_string(),
             // Ending Explorer takes the taskbar away; Tools → Fix taskbar restarts it properly.
-            can_end: key != "explorer.exe",
+            // And this is RustTM itself: "Exit background" in its menu does it properly.
+            can_end: key != "explorer.exe" && key != "rusttm.exe",
             ..Default::default()
         });
+        // Programs that run as administrator only tell where they are when asked this way.
+        let exe = p.exe().map(Path::to_path_buf).or_else(|| row.exe.is_empty().then(|| super::wins::exe_of(pid).map(PathBuf::from)).flatten());
         if row.exe.is_empty()
-            && let Some(exe) = p.exe()
+            && let Some(exe) = exe.as_deref()
         {
             row.exe = exe.display().to_string();
             if key != "svchost.exe" {

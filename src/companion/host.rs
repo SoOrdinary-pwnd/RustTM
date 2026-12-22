@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassExW, RegisterWindowMessageW,
     SM_CXICON, SM_CXSMICON, SPI_SETWORKAREA, SetCursor, SetForegroundWindow, SetMenuDefaultItem, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NULL,
     WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
     WS_POPUP, WindowFromPoint,
 };
@@ -46,6 +46,8 @@ use windows::core::{BOOL, PCWSTR, w};
 
 use super::anim::Spring;
 use super::config::{self, Config, MiniCorner};
+use super::dock::{self, Ask, Dock};
+use super::dock_ui::Hit;
 use super::hub::{ClipKind, FoundKind, Page};
 use super::hub_host::{Hub, Next, Snap};
 use super::island::{self, IslandUi};
@@ -59,7 +61,7 @@ use super::weather::WeatherCmd;
 use super::{apps, clips, fonts, launch, look, lyrics, media, power, search, stats, text, tools, weather};
 use crate::sys::companion::{Cmd, MUTEX_NAME, WINDOW_CLASS, message_id};
 
-const SURFACE_CLASS: PCWSTR = w!("RustTM.Companion.Surface");
+pub const SURFACE_CLASS: PCWSTR = w!("RustTM.Companion.Surface");
 const WM_APP_STATS: u32 = WM_APP + 1;
 const WM_APP_MEDIA: u32 = WM_APP + 2;
 const WM_APP_RELAYOUT: u32 = WM_APP + 3;
@@ -67,6 +69,7 @@ const WM_APP_ICONS: u32 = WM_APP + 4;
 const WM_APP_HUB: u32 = WM_APP + 5;
 const WM_APP_COLOR: u32 = WM_APP + 6;
 const WM_APP_TRAY: u32 = WM_APP + 10;
+const WM_APP_DOCK: u32 = WM_APP + 7;
 const HOTKEY_SEARCH: i32 = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
@@ -75,6 +78,7 @@ const TRAY_ID: u32 = 1;
 
 static CMD_MSG: AtomicU32 = AtomicU32::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static SHELL_HOOK: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -94,6 +98,7 @@ enum Op {
     TileMenu(usize),
     /// Something from one of the island's tabs.
     Hub(Next),
+    Dock(Ask),
     Quit,
 }
 
@@ -156,6 +161,11 @@ pub fn hub_changed(host: isize) {
     post(host, WM_APP_HUB);
 }
 
+/// The dock's process list has news (called from its worker).
+pub fn dock_changed(host: isize) {
+    post(host, WM_APP_DOCK);
+}
+
 fn cursor() -> (i32, i32) {
     let mut p = POINT::default();
     let _ = unsafe { GetCursorPos(&mut p) };
@@ -184,7 +194,7 @@ fn area(r: RECT) -> Area {
 }
 
 /// Straight RGBA, `w × h`, box-filtered to `size × size` (or as is if already that small).
-fn to_image(w: usize, h: usize, rgba: &[u8], size: usize) -> egui::ColorImage {
+pub fn to_image(w: usize, h: usize, rgba: &[u8], size: usize) -> egui::ColorImage {
     if w == size && h == size {
         return egui::ColorImage::from_rgba_unmultiplied([w, h], rgba);
     }
@@ -199,6 +209,12 @@ fn to_image(w: usize, h: usize, rgba: &[u8], size: usize) -> egui::ColorImage {
 }
 
 type IconCache = Arc<Mutex<HashMap<String, Option<Arc<(usize, usize, Vec<u8>)>>>>>;
+
+/// RustTM's own icon, for menus that show pictures only.
+pub fn own_icon() -> Option<(usize, usize, Vec<u8>)> {
+    let i = crate::ui::logo::icon_data();
+    Some((i.width as usize, i.height as usize, i.rgba))
+}
 
 /// Loads app icons on a COM thread; posts WM_APP_ICONS when one is ready.
 fn spawn_icon_worker(cache: IconCache, notify: impl Fn() + Send + 'static) -> Sender<String> {
@@ -302,6 +318,7 @@ struct App {
     mini_ui: MiniUi,
     mini_fs_hidden: bool,
     mini_passage: Option<Passage>,
+    dock: Option<Box<Dock>>,
     /// "Exit background": quit once both windows have left.
     quitting: bool,
     tray_icon: HICON,
@@ -503,10 +520,58 @@ impl App {
             }
             self.place_mini();
         }
+        self.sync_dock();
         self.redraw_island();
         if let Some(m) = self.mini.as_mut() {
             m.request(Instant::now());
         }
+    }
+
+    /// Bring the dock in line with the settings.
+    fn sync_dock(&mut self) {
+        if !self.cfg.dock.on || self.quitting {
+            if let Some(d) = self.dock.as_mut().filter(|d| !d.leaving) {
+                d.begin_leave();
+            }
+            return;
+        }
+        if self.cfg.dock.pins.is_none() {
+            self.cfg.dock.pins = Some(super::wins::taskbar_pins());
+            // Like the taskbar it replaces. That also keeps the desktop icons where they are:
+            // Windows moves them when the free part of the screen changes size.
+            self.cfg.dock.auto_hide = crate::sys::taskbar::hides_itself();
+            self.cfg.save();
+        }
+        if !self.cfg.dock.rusttm_added {
+            self.cfg.dock.rusttm_added = true;
+            let pins = self.cfg.dock.pins.get_or_insert_default();
+            // Its own shortcut may be pinned to the taskbar already: one is enough.
+            pins.retain(|p| !p.target.to_lowercase().ends_with("\\rusttm.lnk"));
+            pins.push(config::Shortcut { name: "RustTM".into(), target: config::RUSTTM_TARGET.into() });
+            self.cfg.save();
+        }
+        let mon = primary_monitor();
+        if self.dock.as_ref().is_some_and(|d| d.leaving || d.outdated(&self.cfg.dock, mon)) {
+            self.dock = None;
+        }
+        match self.dock.as_mut() {
+            Some(d) => d.configure(&self.cfg.dock),
+            None => {
+                self.dock = Dock::new(self.host, SURFACE_CLASS, mon, &self.cfg.dock).map(Box::new);
+                match self.dock.as_mut() {
+                    Some(d) => d.s.min_gap = self.pacer.period.mul_f32(0.9),
+                    // Never without a taskbar.
+                    None => crate::sys::taskbar::restore(),
+                }
+            }
+        }
+    }
+
+    /// Change one of the dock's settings.
+    fn edit_dock(&mut self, f: impl FnOnce(&mut config::DockCfg)) {
+        f(&mut self.cfg.dock);
+        self.cfg.save();
+        self.sync_dock();
     }
 
     /// Close the island with its little exit; it is destroyed when that has played.
@@ -542,7 +607,8 @@ impl App {
         }
         self.leave_island();
         self.leave_mini();
-        self.island.is_some() || self.mini.is_some()
+        self.sync_dock();
+        self.island.is_some() || self.mini.is_some() || self.dock.is_some()
     }
 
     fn relayout(&mut self) {
@@ -553,6 +619,9 @@ impl App {
         }
         if self.mini.take().is_some() && self.cfg.mini {
             self.create_mini();
+        }
+        if self.dock.is_some() {
+            self.sync_dock();
         }
         self.tray_refresh_icon();
     }
@@ -687,7 +756,8 @@ impl App {
             return (origin, (wpx, hpx), anchor, grab, bounds, vertical, screen_h);
         }
         let (fx, fy) = iw.place.frac();
-        let p = iw.place.point(area(wa), scale);
+        let flush = self.flush(iw);
+        let p = iw.place.point(area(wa), scale, flush);
         let p = (p.0 as f32 + iw.settle.0.value, p.1 as f32 + iw.settle.1.value);
         let ideal = (p.0 - m - fx * (wpx as f32 - 2.0 * m), p.1 - m - fy * (hpx as f32 - 2.0 * m));
         let ox = (ideal.0.round() as i32).clamp(mr.left.min(mr.right - wpx), (mr.right - wpx).max(mr.left));
@@ -697,10 +767,18 @@ impl App {
             pos2((wa.left - ox) as f32 / scale, (wa.top - oy) as f32 / scale),
             pos2((wa.right - ox) as f32 / scale, (wa.bottom - oy) as f32 / scale),
         );
-        let bounds = wa_win.intersect(Rect::from_min_size(Pos2::ZERO, iw.win)).shrink(island::MARGIN);
+        let mut bounds = wa_win.intersect(Rect::from_min_size(Pos2::ZERO, iw.win));
+        let m = flush.map(|f| if f { 0.0 } else { island::MARGIN });
+        bounds.min += vec2(m[0], m[1]);
+        bounds.max -= vec2(m[2], m[3]);
         let vertical = self.cfg.island_vertical && iw.place.side();
         let screen_h = (wa.bottom - wa.top) as f32 / scale - 2.0 * island::MARGIN;
         ((ox, oy), (wpx, hpx), anchor, vec2(fx, fy), bounds, vertical, screen_h)
+    }
+
+    /// Screen edges the island grows out of right now.
+    fn flush(&self, iw: &IslandWin) -> [bool; 4] {
+        if self.cfg.notch && iw.drag.is_none() { touching(iw.place, iw.mon) } else { [false; 4] }
     }
 
     /// The pill on screen (physical pixels) as of the last frame.
@@ -818,6 +896,8 @@ impl App {
         let lyr = track.as_ref().filter(|t| t.key == lyrics.key && !t.ad).map(|_| &lyrics.state);
         let lyr = lyr.filter(|l| !matches!(l, LyricsState::Idle));
         let art = iw.art.as_ref().map(|(_, _, t)| [t[0].id(), t[1].id(), t[2].id(), t[3].id()]);
+        let flush = self.island.as_ref().map_or([false; 4], |i| self.flush(i));
+        let Some(iw) = self.island.as_mut() else { return };
         let view = island::View {
             clock: local_clock(),
             cfg: vcfg,
@@ -834,6 +914,7 @@ impl App {
             anchor,
             anchor_frac: frac,
             bounds,
+            flush,
             screen_h,
             leave,
             hub: snap.view(),
@@ -971,7 +1052,8 @@ impl App {
         }
         if page.is_none() {
             // Closed: keep only the dock's icons.
-            let keep = |t: &String| self.cfg.shortcuts.iter().any(|s| s.target == *t);
+            let dock = self.dock.as_deref();
+            let keep = |t: &String| self.cfg.shortcuts.iter().any(|s| s.target == *t) || dock.is_some_and(|d| d.uses(t));
             if let Ok(mut c) = self.icons.lock() {
                 c.retain(|t, _| keep(t));
                 c.shrink_to_fit();
@@ -1117,6 +1199,7 @@ impl App {
             None => c,
         };
         let place = Placement::snap(c, pin, wa, scale);
+        let flush = if self.cfg.notch { touching(place, mon) } else { [false; 4] };
         let name = monitor_name(mon);
         self.cfg.set_spot(&name, place);
         self.cfg.save();
@@ -1132,7 +1215,7 @@ impl App {
         if let Some((x0, y0, x1, y1)) = old_pill {
             let (fx, fy) = place.frac();
             let from = (x0 + fx * (x1 - x0), y0 + fy * (y1 - y0));
-            let to = place.point(wa, scale);
+            let to = place.point(wa, scale, flush);
             iw.settle.0.snap(from.0 - to.0 as f32);
             iw.settle.1.snap(from.1 - to.1 as f32);
             iw.settle.0.target = 0.0;
@@ -1261,6 +1344,9 @@ impl App {
         if let Some(m) = &self.mini {
             add(m.due.filter(|_| m.drag.is_none()));
         }
+        if let Some(d) = &self.dock {
+            add(d.due());
+        }
         due
     }
 
@@ -1297,7 +1383,19 @@ impl App {
         if self.mini.as_ref().is_some_and(|m| m.due.is_some_and(|d| d <= now + slack) && m.drag.is_none()) {
             ops.extend(self.paint_mini(at));
         }
-        if self.quitting && self.island.is_none() && self.mini.is_none() {
+        let h24 = self.cfg.clock_24h.unwrap_or(self.h24_windows);
+        if let Some(d) = self.dock.as_mut()
+            && d.due().is_some_and(|t| t <= now + slack)
+        {
+            let pacer = &mut self.pacer;
+            let next = || pacer.next_vblank(Instant::now()) + Duration::from_micros(300);
+            let (asks, gone) = d.tick(at, next, &self.cfg, h24, local_clock(), &self.icons, &self.icon_tx);
+            ops.extend(asks.into_iter().map(Op::Dock));
+            if gone {
+                self.dock = None;
+            }
+        }
+        if self.quitting && self.island.is_none() && self.mini.is_none() && self.dock.is_none() {
             ops.push(Op::Quit);
         }
         ops
@@ -1374,6 +1472,9 @@ impl App {
                 self.island = None;
             }
             self.track_page(None);
+        }
+        if let Some(d) = self.dock.as_mut() {
+            d.second(fs);
         }
         let hide_mini = fs && !game && self.cfg.mini_hide_fullscreen;
         let mut hid_mini = false;
@@ -1494,6 +1595,7 @@ impl App {
             Cmd::ShowIsland => self.cfg.island = true,
             Cmd::HideIsland => self.cfg.island = false,
             Cmd::ToggleIsland => self.cfg.island = !self.cfg.island,
+            Cmd::ToggleDock => self.cfg.dock.on = !self.cfg.dock.on,
             Cmd::ResetIsland => {
                 self.reset_island_position();
                 return Vec::new();
@@ -1649,6 +1751,8 @@ impl App {
         }
         if self.mini.as_ref().is_some_and(|m| m.hwnd == hwnd) {
             self.mini_msg(msg, x, y);
+        } else if let Some(d) = self.dock.as_mut().filter(|d| d.owns(hwnd)) {
+            return d.mouse(hwnd, msg, x, y, &self.icons).map(Op::Dock).into_iter().collect();
         }
         Vec::new()
     }
@@ -1666,7 +1770,20 @@ impl App {
         self.tray_remove();
         self.island = None;
         self.mini = None;
+        self.dock = None;
     }
+
+    /// The dock's list took (or lost) the keyboard, or a key arrived for it.
+    fn list_window(&self) -> Option<HWND> {
+        self.dock.as_ref().and_then(|d| d.list_window())
+    }
+}
+
+/// Which of the sides it is docked to are the real edge of the screen (not a taskbar)?
+fn touching(p: Placement, mon: HMONITOR) -> [bool; 4] {
+    let (m, w) = monitor_info(mon);
+    let s = p.sides();
+    [s[0] && w.left == m.left, s[1] && w.top == m.top, s[2] && w.right == m.right, s[3] && w.bottom == m.bottom]
 }
 
 /// How long a still press on the island takes to become a drag.
@@ -1675,7 +1792,7 @@ fn hold_time(iw: &IslandWin) -> Duration {
 }
 
 /// Hand memory the closed tab no longer uses back to Windows (the heap keeps it otherwise).
-fn trim_heap() {
+pub fn trim_heap() {
     use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
     // HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: 1, Flags: 0 }
     let info = [1u32, 0];
@@ -1724,6 +1841,20 @@ const ID_HIDE_MINI: usize = 20;
 const ID_ADD_APP: usize = 30;
 const ID_TILE_OPEN: usize = 31;
 const ID_TILE_REMOVE: usize = 32;
+const ID_DOCK: usize = 40;
+const ID_DOCK_SETTINGS: usize = 41;
+const ID_DOCK_BAR: usize = 42;
+const ID_NEW: usize = 43;
+const ID_PIN: usize = 44;
+const ID_LEFT: usize = 45;
+const ID_RIGHT: usize = 46;
+const ID_CLOSE: usize = 47;
+const ID_NOTIFY: usize = 48;
+const ID_HIDE_PART: usize = 49;
+const ID_AUTO_HIDE: usize = 50;
+const ID_PIN_DOCK: usize = 51;
+const ID_WIN_START: usize = 52;
+const ID_WINDOW: usize = 100; // + index
 
 fn add(menu: HMENU, id: usize, text: &str, checked: bool) {
     let flags = MF_STRING | if checked { MF_CHECKED } else { MENU_ITEM_FLAGS(0) };
@@ -1775,6 +1906,7 @@ fn run_ops(ops: Vec<Op>) {
                 unsafe { PostQuitMessage(0) };
             }
             Op::Hub(next) => run_hub(next),
+            Op::Dock(a) => run_dock(a),
             Op::TrayMenu => {
                 let Some((host, island, mini)) = with_app(|a| (a.host, a.cfg.island, a.cfg.mini)) else { continue };
                 let Ok(menu) = (unsafe { CreatePopupMenu() }) else { continue };
@@ -1786,6 +1918,7 @@ fn run_ops(ops: Vec<Op>) {
                 add(menu, ID_ISLAND, "Dynamic Island", island);
                 add(menu, ID_RESET, "Reset island position", false);
                 add(menu, ID_MINI, "Mini monitor", mini);
+                add(menu, ID_DOCK, "Dock (instead of the taskbar)", with_app(|a| a.cfg.dock.on).unwrap_or(false));
                 separator(menu);
                 add(menu, ID_STARTUP, "Start with Windows", config::start_with_windows());
                 add(menu, ID_EXIT, "Exit background", false);
@@ -1798,6 +1931,7 @@ fn run_ops(ops: Vec<Op>) {
                     ID_ISLAND => with_app(|a| a.command(Cmd::ToggleIsland)).unwrap_or_default(),
                     ID_RESET => with_app(|a| a.command(Cmd::ResetIsland)).unwrap_or_default(),
                     ID_MINI => with_app(|a| a.command(Cmd::ToggleMini)).unwrap_or_default(),
+                    ID_DOCK => with_app(|a| a.command(Cmd::ToggleDock)).unwrap_or_default(),
                     ID_STARTUP => {
                         config::set_start_with_windows(!config::start_with_windows());
                         Vec::new()
@@ -1814,6 +1948,8 @@ fn run_ops(ops: Vec<Op>) {
                 add(menu, ID_RESET, "Reset position (top centre)", false);
                 add(menu, ID_SETTINGS, "Island settings…", false);
                 separator(menu);
+                let dock = with_app(|a| a.cfg.dock.on).unwrap_or(false);
+                add(menu, ID_DOCK, "Dock (instead of the taskbar)", dock);
                 add(menu, ID_ISLAND, "Hide the Dynamic Island", false);
                 let cmd = track(menu, host);
                 let ops = match cmd {
@@ -1827,6 +1963,7 @@ fn run_ops(ops: Vec<Op>) {
                         Vec::new()
                     }
                     ID_ISLAND => with_app(|a| a.command(Cmd::HideIsland)).unwrap_or_default(),
+                    ID_DOCK => with_app(|a| a.command(Cmd::ToggleDock)).unwrap_or_default(),
                     _ => Vec::new(),
                 };
                 with_app(|a| a.collapse_island());
@@ -1904,6 +2041,263 @@ fn run_ops(ops: Vec<Op>) {
     }
 }
 
+/// Give one of our windows the keyboard, remembering who had it.
+fn take_focus(hwnd: HWND) -> bool {
+    unsafe {
+        let front = GetForegroundWindow();
+        if front != hwnd {
+            with_app(|a| a.prev_focus = front);
+            if !SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() != hwnd {
+                // Windows refused: borrow the front window's right to change the focus.
+                let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
+                if other != 0 && other != me {
+                    let _ = AttachThreadInput(me, other, true);
+                    let _ = SetForegroundWindow(hwnd);
+                    let _ = AttachThreadInput(me, other, false);
+                }
+            }
+        }
+        let _ = SetFocus(Some(hwnd));
+        GetForegroundWindow() == hwnd
+    }
+}
+
+fn win_key(key: u8) {
+    if let Some(host) = with_app(|a| a.host) {
+        dock::win_key(host, Some(u16::from(key)));
+    }
+}
+
+/// What a click on the dock asked for.
+fn run_dock(ask: Ask) {
+    let open_page = |p: Page, key: u8| {
+        // Without an island: Windows' own panel.
+        let shown = with_app(|a| {
+            let Some(iw) = a.island.as_mut().filter(|iw| iw.s.shown && !iw.s.click_through()) else { return false };
+            iw.ui.show_page(p);
+            iw.s.request(Instant::now());
+            true
+        });
+        if shown != Some(true) {
+            win_key(key);
+        }
+    };
+    match ask {
+        Ask::Search => match with_app(|a| if a.hub.typing { Vec::new() } else { a.toggle_search() }) {
+            Some(ops) if !ops.is_empty() => run_ops(ops),
+            _ => win_key(b'S'),
+        },
+        Ask::Controls => open_page(Page::Controls, b'A'),
+        Ask::Calendar => open_page(Page::Calendar, b'N'),
+        Ask::FocusList => {
+            let Some(w) = with_app(|a| a.list_window()).flatten() else { return };
+            let ok = take_focus(w);
+            with_app(|a| {
+                if let Some(d) = a.dock.as_mut().filter(|_| ok) {
+                    d.list_focus(true);
+                }
+            });
+        }
+        Ask::Menu(hit) => dock_menu(hit),
+        Ask::StartItem(id) => start_item_menu(id),
+        Ask::Power(p) => power::run(p),
+        Ask::StartSearch => {
+            let ops = with_app(|a| a.toggle_search()).unwrap_or_default();
+            if ops.is_empty() {
+                win_key(b'S');
+            }
+            run_ops(ops);
+        }
+    }
+}
+
+/// Right-click on an app in the Start menu.
+fn start_item_menu(id: u64) {
+    let Some((host, Some((app, pinned)))) = with_app(|a| (a.host, a.dock.as_ref().and_then(|d| d.start_app(id)))) else { return };
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
+    let in_dock = with_app(|a| a.cfg.dock.pins.iter().flatten().any(|p| p.target == app.target)).unwrap_or(false);
+    add(menu, ID_NEW, "Open", false);
+    separator(menu);
+    add(menu, ID_PIN, if pinned { "Unpin from Start" } else { "Pin to Start" }, false);
+    if !in_dock {
+        add(menu, ID_PIN_DOCK, "Pin to the dock", false);
+    }
+    match track(menu, host) {
+        ID_NEW => apps::launch(&app.target, ""),
+        ID_PIN => {
+            with_app(|a| {
+                a.edit_dock(|c| {
+                    // Until now it showed the dock's pins: keep those.
+                    let shown = c.pins.clone().unwrap_or_default();
+                    let pins = c.start_pins.get_or_insert(shown);
+                    if pinned {
+                        pins.retain(|p| p.target != app.target);
+                    } else if pins.len() < config::MAX_PINS {
+                        pins.push(app.clone());
+                    }
+                })
+            });
+        }
+        ID_PIN_DOCK => {
+            with_app(|a| {
+                a.edit_dock(|c| {
+                    let pins = c.pins.get_or_insert_default();
+                    if pins.len() < config::MAX_PINS {
+                        pins.push(app.clone());
+                    }
+                })
+            });
+        }
+        _ => {}
+    }
+}
+
+fn dock_menu(hit: Option<Hit>) {
+    let Some((host, app)) = with_app(|a| {
+        let app = match hit {
+            Some(Hit::App(k)) => a.dock.as_ref().and_then(|d| d.app(k)).map(|i| (k, i)),
+            _ => None,
+        };
+        (a.host, app)
+    }) else {
+        return;
+    };
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
+    let short = |t: &str| {
+        let s: String = t.chars().take(48).collect();
+        // "&" would underline the next letter.
+        (if s.len() < t.len() { format!("{s}…") } else { s }).replace('&', "&&")
+    };
+    // Parts that can be taken off the dock right here.
+    let part = match hit {
+        Some(Hit::Start) => Some("Remove the Start button"),
+        Some(Hit::Search) => Some("Remove the search button"),
+        Some(Hit::Background) => Some("Remove the background apps arrow"),
+        Some(Hit::Status) => Some("Remove quick controls"),
+        Some(Hit::Clock) => Some("Remove the date and time"),
+        Some(Hit::Desktop) => Some("Remove Show desktop"),
+        _ => None,
+    };
+    if let Some((_, i)) = &app {
+        for (n, (_, t)) in i.windows.iter().take(20).enumerate() {
+            add(menu, ID_WINDOW + n, &short(t), false);
+        }
+        if !i.windows.is_empty() {
+            separator(menu);
+        }
+        add(menu, ID_NEW, &if i.windows.is_empty() { format!("Open {}", short(&i.name)) } else { "Open a new window".into() }, false);
+        separator(menu);
+        add(menu, ID_PIN, if i.pin.is_some() { "Unpin from the dock" } else { "Pin to the dock" }, false);
+        if let Some(n) = i.pin {
+            if n > 0 {
+                add(menu, ID_LEFT, "Move left", false);
+            }
+            if n + 1 < i.pins {
+                add(menu, ID_RIGHT, "Move right", false);
+            }
+        }
+        if !i.windows.is_empty() {
+            separator(menu);
+            add(menu, ID_CLOSE, if i.windows.len() > 1 { "Close all windows" } else { "Close window" }, false);
+        }
+    } else {
+        if hit == Some(Hit::Start) {
+            add(menu, ID_WIN_START, "Open the Windows Start menu", false);
+        }
+        if hit == Some(Hit::Clock) {
+            add(menu, ID_NOTIFY, "Windows notifications", false);
+        }
+        if let Some(t) = part {
+            add(menu, ID_HIDE_PART, t, false);
+            separator(menu);
+        }
+        add(menu, ID_OPEN, "Open RustTM", false);
+        add(menu, ID_AUTO_HIDE, "Hide automatically", with_app(|a| a.cfg.dock.auto_hide).unwrap_or(false));
+        add(menu, ID_DOCK_BAR, "Show the Windows taskbar for a moment", false);
+        add(menu, ID_DOCK_SETTINGS, "Dock settings…", false);
+        separator(menu);
+        add(menu, ID_DOCK, "Turn off the dock", false);
+    }
+    let cmd = track(menu, host);
+    if let Some((k, i)) = app {
+        match cmd {
+            ID_NEW => {
+                with_app(|a| {
+                    let icons = a.icons.clone();
+                    if let Some(d) = a.dock.as_mut() {
+                        d.launch(k, &i.target, &icons);
+                    }
+                });
+            }
+            ID_PIN => {
+                with_app(|a| {
+                    a.edit_dock(|c| {
+                        let pins = c.pins.get_or_insert_default();
+                        match i.pin {
+                            Some(n) if n < pins.len() => {
+                                pins.remove(n);
+                            }
+                            _ if pins.len() < config::MAX_PINS => pins.push(config::Shortcut { name: i.name.clone(), target: i.target.clone() }),
+                            _ => {}
+                        }
+                    })
+                });
+            }
+            ID_LEFT | ID_RIGHT => {
+                with_app(|a| {
+                    a.edit_dock(|c| {
+                        if let (Some(pins), Some(n)) = (c.pins.as_mut(), i.pin) {
+                            let m = if cmd == ID_LEFT { n.saturating_sub(1) } else { n + 1 };
+                            if n < pins.len() && m < pins.len() {
+                                pins.swap(n, m);
+                            }
+                        }
+                    })
+                });
+            }
+            ID_CLOSE => i.windows.iter().for_each(|w| super::wins::close(w.0)),
+            c if c >= ID_WINDOW => {
+                if let Some(w) = i.windows.get(c - ID_WINDOW) {
+                    super::wins::activate(w.0);
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    match cmd {
+        ID_WIN_START => dock::win_key(host, None),
+        ID_NOTIFY => dock::win_key(host, Some(u16::from(b'N'))),
+        ID_OPEN => launch::open_rusttm(),
+        ID_DOCK_BAR => {
+            with_app(|a| {
+                if let Some(d) = a.dock.as_mut() {
+                    d.show_taskbar();
+                }
+            });
+        }
+        ID_AUTO_HIDE => {
+            with_app(|a| a.edit_dock(|c| c.auto_hide = !c.auto_hide));
+        }
+        ID_DOCK_SETTINGS => open_settings("dock"),
+        ID_DOCK => run_ops(with_app(|a| a.command(Cmd::ToggleDock)).unwrap_or_default()),
+        ID_HIDE_PART => {
+            with_app(|a| {
+                a.edit_dock(|c| match hit {
+                    Some(Hit::Start) => c.start = false,
+                    Some(Hit::Search) => c.search = false,
+                    Some(Hit::Background) => c.background = false,
+                    Some(Hit::Status) => c.status = false,
+                    Some(Hit::Clock) => (c.time, c.date) = (false, false),
+                    Some(Hit::Desktop) => c.desktop = false,
+                    _ => {}
+                })
+            });
+        }
+        _ => {}
+    }
+}
+
 /// Things a tab asked for that take the keyboard focus or start programs.
 fn run_hub(next: Next) {
     match next {
@@ -1926,27 +2320,11 @@ fn run_hub(next: Next) {
         }
         Next::Focus => {
             let Some(hwnd) = with_app(|a| a.island.as_ref().map(|i| i.s.hwnd)).flatten() else { return };
-            unsafe {
-                let front = GetForegroundWindow();
-                if front != hwnd {
-                    with_app(|a| a.prev_focus = front);
-                    if !SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() != hwnd {
-                        // Windows refused: borrow the front window's right to change the focus.
-                        let (me, other) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, None));
-                        if other != 0 && other != me {
-                            let _ = AttachThreadInput(me, other, true);
-                            let _ = SetForegroundWindow(hwnd);
-                            let _ = AttachThreadInput(me, other, false);
-                        }
-                    }
-                }
-                let _ = SetFocus(Some(hwnd));
-                let ok = GetForegroundWindow() == hwnd;
-                with_app(|a| {
-                    a.hub.typing = ok;
-                    a.redraw_island();
-                });
-            }
+            let ok = take_focus(hwnd);
+            with_app(|a| {
+                a.hub.typing = ok;
+                a.redraw_island();
+            });
         }
         Next::Unfocus | Next::Release => {
             let Some((prev, hwnd)) = with_app(|a| {
@@ -2012,6 +2390,25 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             });
             return LRESULT(0);
         }
+        WM_APP_DOCK => {
+            with_app(|a| {
+                if let Some(d) = a.dock.as_mut() {
+                    d.tasks_changed();
+                }
+            });
+            return LRESULT(0);
+        }
+        dock::WM_APPBAR => {
+            // 1 = another bar appeared or moved.
+            if wp.0 == 1 {
+                with_app(|a| {
+                    if let Some(d) = a.dock.as_mut() {
+                        d.appbar_moved();
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
         WM_CLIPBOARDUPDATE => {
             with_app(|a| a.hub.clipboard_changed());
             return LRESULT(0);
@@ -2069,8 +2466,19 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             return LRESULT(0);
         }
+        m if m != 0 && m == SHELL_HOOK.load(Ordering::Relaxed) => {
+            with_app(|a| {
+                if let Some(d) = a.dock.as_mut() {
+                    d.shell_event(wp.0, lp.0);
+                }
+            });
+            return LRESULT(0);
+        }
         m if m != 0 && m == taskbar => {
             with_app(|a| {
+                if let Some(d) = a.dock.as_mut() {
+                    d.explorer_restarted();
+                }
                 a.tray_added = false;
                 a.tray_refresh_icon();
                 a.tray_add();
@@ -2094,18 +2502,49 @@ unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             }
             return LRESULT(1);
         }
+        WM_CHAR | WM_KEYDOWN if with_app(|a| a.list_window() == Some(hwnd)).unwrap_or(false) => {
+            let closed = with_app(|a| {
+                let d = a.dock.as_mut()?;
+                if msg == WM_CHAR { d.char(wp.0 as u16) } else { d.key(wp.0 as u16, &a.icons) }
+                let closed = d.list_window().is_none();
+                if let Some(ask) = d.take_ask() {
+                    a.pending.push(Op::Dock(ask));
+                    a.redraw_island();
+                }
+                // Closed with Esc: back to the app from before.
+                (msg == WM_KEYDOWN && wp.0 == 0x1B && closed).then(|| std::mem::take(&mut a.prev_focus))
+            });
+            if let Some(Some(prev)) = closed {
+                unsafe {
+                    if IsWindow(Some(prev)).as_bool() {
+                        let _ = SetForegroundWindow(prev);
+                    }
+                }
+            }
+            return LRESULT(0);
+        }
         WM_CHAR | WM_KEYDOWN => {
             let ops = with_app(|a| a.key_msg(msg, wp.0)).unwrap_or_default();
             run_ops(ops);
             return LRESULT(0);
         }
         WM_MOUSEWHEEL => {
-            with_app(|a| a.wheel((wp.0 >> 16) as u16 as i16 as i32));
+            let delta = (wp.0 >> 16) as u16 as i16 as i32;
+            with_app(|a| match a.dock.as_mut() {
+                Some(d) if d.owns(hwnd) => d.wheel(delta as f32),
+                _ => a.wheel(delta),
+            });
             return LRESULT(0);
         }
         // Clicked elsewhere: the search box lets go and the island closes by itself.
         WM_KILLFOCUS => {
             with_app(|a| {
+                if a.list_window() == Some(hwnd) {
+                    if let Some(d) = a.dock.as_mut() {
+                        d.list_focus(false);
+                    }
+                    return;
+                }
                 a.hub.typing = false;
                 a.redraw_island();
             });
@@ -2117,7 +2556,7 @@ unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         // Alt+F4 while searching must not destroy the island's window.
         WM_CLOSE => return LRESULT(0),
         WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSELEAVE
-        | WM_CAPTURECHANGED => {
+        | WM_MBUTTONUP | WM_CAPTURECHANGED => {
             if msg == WM_MOUSEMOVE {
                 track_leave(hwnd);
             }
@@ -2227,6 +2666,7 @@ pub fn run() {
     };
     let cmd_msg = message_id();
     CMD_MSG.store(cmd_msg, Ordering::Relaxed);
+    SHELL_HOOK.store(unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) }, Ordering::Relaxed);
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
     unsafe {
         // RustTM may run elevated while we don't (or the other way round): let its commands in.
@@ -2236,7 +2676,13 @@ pub fn run() {
         let _ = WTSRegisterSessionNotification(host, 0);
     }
 
+    // Shortcuts, Store apps and the dock's glass need COM on this thread.
+    let _com = apps::ComGuard::new();
     let cfg = Config::load();
+    // Left hidden by a RustTM that was cut off (a power cut, say).
+    if !cfg.dock.on && crate::sys::taskbar::hidden() {
+        crate::sys::taskbar::restore();
+    }
     let shared = Arc::new(Shared::default());
     let city = Arc::new(Mutex::new(cfg.city.clone()));
     let h = host.0 as isize;
@@ -2268,6 +2714,7 @@ pub fn run() {
         mini_ui: MiniUi,
         mini_fs_hidden: false,
         mini_passage: None,
+        dock: None,
         quitting: false,
         tray_icon: load_icon(host, true),
         tray_added: false,

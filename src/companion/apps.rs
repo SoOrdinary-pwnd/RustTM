@@ -80,6 +80,14 @@ pub fn installed_apps() -> Vec<App> {
     out
 }
 
+/// The name Windows shows for a target (Store apps). Needs COM.
+pub fn item_name(target: &str) -> Option<String> {
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(target), None::<&IBindCtx>).ok()?;
+        display_name(&item, SIGDN_NORMALDISPLAY).filter(|n| !n.trim().is_empty())
+    }
+}
+
 unsafe fn bitmap_rgba(bmp: HBITMAP) -> Option<(usize, usize, Vec<u8>)> {
     unsafe {
         let mut bm = BITMAP::default();

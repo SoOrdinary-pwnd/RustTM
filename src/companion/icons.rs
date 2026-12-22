@@ -249,24 +249,30 @@ pub fn moon(p: &Painter, c: Pos2, s: f32, col: Color32) {
         let q = cc + vec2(m.cos(), m.sin()) * rc;
         (q - c).length() < r
     });
-    let n = 24;
+    let n = 40;
     let outer = arc(c, r, o0, o1, n);
     let inner = arc(cc, rc, i0, i1, n);
+    // Filled between the two arcs, with its own soft edge. (An outline drawn on top has no
+    // direction where the horns meet and can shoot off as a long spike.)
+    let half = 0.5 / p.pixels_per_point();
     let mut mesh = Mesh::default();
     for (o, i) in outer.iter().zip(&inner) {
-        mesh.colored_vertex(*o, col);
-        mesh.colored_vertex(*i, col);
+        let (no, ni) = ((*o - c).normalized(), (cc - *i).normalized());
+        // Towards the tips there is less and less to fill.
+        let k = ((*o - *i).length() / (2.0 * half)).min(1.0);
+        mesh.colored_vertex(*o + no * half * k, Color32::TRANSPARENT);
+        mesh.colored_vertex(*o - no * half * k, col.gamma_multiply(k));
+        mesh.colored_vertex(*i - ni * half * k, col.gamma_multiply(k));
+        mesh.colored_vertex(*i + ni * half * k, Color32::TRANSPARENT);
     }
     for k in 0..n as u32 {
-        let (o, i, o2, i2) = (2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 3);
-        mesh.add_triangle(o, o2, i);
-        mesh.add_triangle(i, o2, i2);
+        for q in 0..3 {
+            let (a, b) = (4 * k + q, 4 * k + 4 + q);
+            mesh.add_triangle(a, b, a + 1);
+            mesh.add_triangle(a + 1, b, b + 1);
+        }
     }
     p.add(Shape::mesh(mesh));
-    // Anti-aliased outline on top of the hard-edged fill.
-    let mut outline = outer;
-    outline.extend(inner.into_iter().rev());
-    p.add(Shape::Path(PathShape { points: outline, closed: true, fill: Color32::TRANSPARENT, stroke: PathStroke::new(0.8, col) }));
 }
 
 /// Cloud centred at `c`, `w` wide (about 0.62 w tall).

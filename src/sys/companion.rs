@@ -24,6 +24,8 @@ pub enum Cmd {
     HideMini,
     ToggleMini,
     ToggleIsland,
+    /// The dock that takes the taskbar's place.
+    ToggleDock,
     /// Re-read `companion.toml` (sent by the Settings page after a change).
     Reload,
     /// Put the Dynamic Island back at the top centre of the main display.
@@ -48,6 +50,7 @@ impl Cmd {
             Cmd::Exit => 8,
             Cmd::ResetIsland => 9,
             Cmd::Theme => 10,
+            Cmd::ToggleDock => 11,
         }
     }
 
@@ -63,6 +66,7 @@ impl Cmd {
             8 => Cmd::Exit,
             9 => Cmd::ResetIsland,
             10 => Cmd::Theme,
+            11 => Cmd::ToggleDock,
             _ => return None,
         })
     }

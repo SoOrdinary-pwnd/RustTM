@@ -271,6 +271,19 @@ pub fn ui(ui: &mut Ui) {
         );
     });
 
+    ui.add_enabled_ui(c.cfg.island, |ui| {
+        check(
+            ui,
+            "Attach to the screen edge",
+            "Grows out of the edge like a phone's notch.",
+            "At an edge or corner of the screen the island touches the edge and curves into it. Off: it floats a little away from the edge.",
+            &mut c.cfg.notch,
+        );
+    });
+
+    // ---- dock ----
+    dock(ui, &mut c.cfg.dock);
+
     // ---- music & lyrics ----
     section(ui, "Music & lyrics", "");
     ui.add_enabled_ui(c.cfg.island, |ui| {
@@ -494,6 +507,59 @@ pub fn ui(ui: &mut Ui) {
             companion::start();
         }
     }
+}
+
+// ---------------- dock ----------------
+
+fn dock(ui: &mut Ui, d: &mut config::DockCfg) {
+    section(ui, "Dock", "A glass bar with your apps at the bottom of the main screen, in place of the Windows taskbar.");
+    check(
+        ui,
+        "Use the dock instead of the taskbar",
+        "Hides the Windows taskbar while the dock is on.",
+        "The taskbar comes back when you turn this off or RustTM closes, even if it crashes. Pins start as a copy of your taskbar. Right-click an app in the dock to pin, move or close it.",
+        &mut d.on,
+    );
+    ui.add_enabled_ui(d.on, |ui| {
+        row(ui, "Icon size", "Icons shrink by themselves when they wouldn't fit.", "Smaller screens and laptops may look better with smaller icons.", |ui| {
+            // Rebuilding the dock for every step of a drag would flicker: apply on release.
+            let id = ui.scope_id().with("dock-size");
+            let mut n = ui.data(|x| x.get_temp::<u8>(id)).unwrap_or(d.size);
+            let r = ui.add(egui::Slider::new(&mut n, config::DOCK_MIN..=config::DOCK_MAX));
+            if r.dragged() || (r.changed() && r.has_focus()) {
+                ui.data_mut(|x| x.insert_temp(id, n));
+            }
+            if (r.drag_stopped() || r.changed()) && !r.dragged() {
+                d.size = n.clamp(config::DOCK_MIN, config::DOCK_MAX);
+                ui.data_mut(|x| x.remove::<u8>(id));
+            }
+        });
+        check(ui, "Hide the dock automatically", "Slides away until you touch the bottom of the screen.", "Off: the dock stays, and maximised windows end above it. Windows then rearranges the desktop icons to fit; it puts them back when you turn this on again or turn the dock off.", &mut d.auto_hide);
+        check(ui, "RustTM's Start menu", "Pinned and recent apps, search, your account and power.", "Opens from the dock's Start button. The Windows key still opens Windows' own Start menu. Recent apps come from the list Windows keeps; nothing leaves this PC.", &mut d.own_start);
+        check(ui, "Magnify icons", "Icons grow under the pointer.", "The icons next to the pointer swell a little, so small ones are easier to hit.", &mut d.magnify);
+        check(ui, "Genie animation", "Windows pour out of their icon and back into it.", "Plays when you open, restore or minimise a window from the dock. It uses the graphics card for that half second only, and stays off when animations are turned off in Windows.", &mut d.genie);
+        row_text(ui, "Show in the dock", "", "Everything here can also be removed by right-clicking it in the dock.");
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for (label, v) in [
+                ("Start", &mut d.start),
+                ("Search", &mut d.search),
+                ("Background apps", &mut d.background),
+                ("Quick controls", &mut d.status),
+                ("Time", &mut d.time),
+                ("Date", &mut d.date),
+                ("Show desktop", &mut d.desktop),
+            ] {
+                ui.checkbox(v, label);
+            }
+        });
+        ui.add_space(4.0);
+        row(ui, "Pinned apps", "Start again with what is pinned to the Windows taskbar.", "Replaces the dock's pins with a copy of your taskbar's.", |ui| {
+            if ui.button(util::itext(util::ic::REFRESH, "Copy from the taskbar")).clicked() {
+                d.pins = None;
+            }
+        });
+    });
 }
 
 // ---------------- shortcuts ----------------

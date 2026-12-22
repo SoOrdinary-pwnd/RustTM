@@ -181,6 +181,33 @@ pub fn inner_ring(pts: &[Pos2], width: f32, color: Color32, ppp: f32) -> Mesh {
     mesh
 }
 
+/// The inside of a rounded inner corner (like where a phone's notch meets the edge): fills
+/// between the corner `c` and a circle of radius `r` that touches both sides. `dir` points
+/// from the corner to that circle's centre.
+pub fn fillet(c: Pos2, dir: Vec2, r: f32, color: Color32, ppp: f32) -> Mesh {
+    let mut mesh = Mesh::default();
+    let centre = c + dir * r;
+    // Tucked half a pixel under the body, so no seam shows.
+    let root = c - dir * (0.5 / ppp);
+    let half = 0.5 / ppp;
+    let n = ((r * ppp / 1.2) as usize).clamp(8, 48);
+    mesh.vertices.push(Vertex { pos: root, uv: WHITE_UV, color });
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::FRAC_PI_2;
+        let out = vec2(-dir.x * a.cos(), -dir.y * a.sin());
+        for (rr, col) in [(r + half, color), (r - half, Color32::TRANSPARENT)] {
+            mesh.vertices.push(Vertex { pos: centre + out * rr, uv: WHITE_UV, color: col });
+        }
+    }
+    for i in 0..n as u32 {
+        let (a, b) = (1 + 2 * i, 3 + 2 * i);
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(b, a + 1, b + 1);
+    }
+    mesh
+}
+
 /// Fill a squircle.
 pub fn squircle_fill(p: &Painter, rect: Rect, radius: f32, fill: Fill) {
     let ppp = p.pixels_per_point();
@@ -193,16 +220,26 @@ pub fn capsule(p: &Painter, rect: Rect, color: Color32) {
     squircle_fill(p, rect, rect.height().min(rect.width()) / 2.0, Fill::Color(color));
 }
 
-/// Circle as a polygon (anti-aliased, no pixel snapping).
-pub fn circle(p: &Painter, c: Pos2, r: f32, color: Color32) {
+/// A picture cut to a circle.
+pub fn circle_image(p: &Painter, c: Pos2, r: f32, tex: TextureId) {
     let ppp = p.pixels_per_point();
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    p.add(Shape::mesh(fill_convex(&circle_points(c, r, ppp), Fill::Texture(tex, uv, Color32::WHITE), ppp)));
+}
+
+fn circle_points(c: Pos2, r: f32, ppp: f32) -> Vec<Pos2> {
     // One point per ~¾ pixel of outline: small knobs are as round as big ones.
     let n = ((std::f32::consts::TAU * r * ppp / 0.75) as usize).clamp(32, 160);
-    let pts: Vec<Pos2> = (0..n)
+    (0..n)
         .map(|i| {
             let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
             pos2(c.x + a.cos() * r, c.y + a.sin() * r)
         })
-        .collect();
-    p.add(Shape::mesh(fill_convex(&pts, Fill::Color(color), ppp)));
+        .collect()
+}
+
+/// Circle as a polygon (anti-aliased, no pixel snapping).
+pub fn circle(p: &Painter, c: Pos2, r: f32, color: Color32) {
+    let ppp = p.pixels_per_point();
+    p.add(Shape::mesh(fill_convex(&circle_points(c, r, ppp), Fill::Color(color), ppp)));
 }
