@@ -68,6 +68,8 @@ pub enum Hit {
     Status,
     Clock,
     Desktop,
+    /// The plus: put something into the dock.
+    Add,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +90,9 @@ pub struct View<'a> {
     pub time: bool,
     pub date: bool,
     pub desktop: bool,
+    pub add: bool,
+    /// Something is being dragged over the dock: it would land before this app.
+    pub drop: Option<usize>,
     pub battery: Option<Battery>,
     /// Icon size asked for (points).
     pub size: f32,
@@ -142,8 +147,11 @@ struct Shown {
 #[derive(Default)]
 pub struct DockUi {
     list: Vec<Shown>,
-    /// Buttons that aren't apps: start, search, background, status, clock, desktop.
-    fixed: [Feel; 6],
+    /// Buttons that aren't apps: start, search, background, status, clock, desktop, plus.
+    fixed: [Feel; 7],
+    /// Room for what is being dragged, and before which app.
+    gap: Spring,
+    gap_at: usize,
     mag: Spring,
     /// Last pointer position on the bar (keeps the wave's place while it dies down).
     px: f32,
@@ -161,6 +169,7 @@ enum Kind {
     Fixed(Hit, usize),
     App(usize),
     Sep,
+    Gap,
 }
 
 struct Slot {
@@ -250,6 +259,20 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
 
     // ---- what is in the dock ----
     merge(&mut st.list, v.items, st.ready);
+    match v.drop {
+        Some(n) => st.gap_at = n,
+        // It landed: the new icon takes over the room that was made for it.
+        None if st.gap.value > 0.3 => {
+            if let Some(s) = st.list.iter_mut().find(|s| !s.leaving && s.feel.here.value < 0.05) {
+                s.feel.here.snap(st.gap.value);
+                st.gap.snap(0.0);
+            }
+        }
+        None => {}
+    }
+    st.gap.target = f32::from(u8::from(v.drop.is_some()));
+    moving |= st.gap.update(dt, 0.30, 0.86, 0.004);
+    let gap = st.gap.value.max(0.0);
     let clock = clock_text(&p, v);
     let batt = v.battery.filter(|_| v.status).map(|b| (b, line(&p, &format!("{}%", b.percent), regular(12.0), dim())));
     let status_w = 34.0 + batt.as_ref().map_or(0.0, |(_, g)| g.size().x + 40.0);
@@ -258,7 +281,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
     let seps = usize::from(v.start || v.search) + usize::from(tail > 0.0);
     let heads = usize::from(v.start) + usize::from(v.search);
     let sep_w = 17.0;
-    let (size, fits) = fit(v.size, heads + st.list.iter().filter(|s| !s.leaving).count(), tail + seps as f32 * sep_w, full.width());
+    let (size, fits) = fit(v.size, heads + usize::from(v.add) + usize::from(v.drop.is_some()) + st.list.iter().filter(|s| !s.leaving).count(), tail + seps as f32 * sep_w, full.width());
     let mut slots: Vec<Slot> = Vec::new();
     let tile = size + SPACE;
     for (on, hit, i) in [(v.start, Hit::Start, 0), (v.search, Hit::Search, 1)] {
@@ -266,13 +289,26 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
             slots.push(Slot { kind: Kind::Fixed(hit, i), w: tile, grows: true });
         }
     }
-    if heads > 0 && !st.list.is_empty() {
+    if heads > 0 && (!st.list.is_empty() || v.add || gap > 0.0) {
         slots.push(Slot { kind: Kind::Sep, w: sep_w, grows: false });
     }
+    let mut nth = 0;
+    let mut room = gap > 0.01;
     for (i, s) in st.list.iter_mut().enumerate() {
-        s.feel.here.target = if s.leaving || i + heads >= fits { 0.0 } else { 1.0 };
+        if room && !s.leaving && nth == st.gap_at {
+            slots.push(Slot { kind: Kind::Gap, w: tile * gap, grows: false });
+            room = false;
+        }
+        nth += usize::from(!s.leaving);
+        s.feel.here.target = if s.leaving || i + heads + usize::from(v.add) >= fits { 0.0 } else { 1.0 };
         moving |= s.feel.here.update(dt, 0.36, 0.86, 0.004);
         slots.push(Slot { kind: Kind::App(i), w: tile * s.feel.here.value.max(0.0), grows: true });
+    }
+    if room {
+        slots.push(Slot { kind: Kind::Gap, w: tile * gap, grows: false });
+    }
+    if v.add {
+        slots.push(Slot { kind: Kind::Fixed(Hit::Add, 6), w: tile, grows: true });
     }
     if tail > 0.0 {
         if !slots.is_empty() {
@@ -383,6 +419,15 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
         }
         let r = match s.kind {
             Kind::Sep => continue,
+            Kind::Gap => {
+                let side = size * gap.min(1.0) * 0.96;
+                let r = Rect::from_center_size(pos2(shift + x + (w - SPACE) / 2.0, icon_y - size / 2.0), Vec2::splat(side));
+                let mut p = p.clone();
+                p.set_opacity(gap.min(1.0));
+                glass_tile(&p, r, 0.16);
+                glyphs::draw(&p, r.center(), r.width() * 0.42, dim(), G::Plus);
+                continue;
+            }
             _ if s.grows => {
                 let side = size * k * (s.w / tile).clamp(0.0, 1.05);
                 let c = shift + x + (w - SPACE * k * s.w / tile) / 2.0 + if s.w >= tile * 0.99 { 0.0 } else { w * 0.02 };
@@ -394,7 +439,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
             Kind::Fixed(h, _) => h,
             Kind::App(n) if st.list[n].leaving => continue,
             Kind::App(n) => Hit::App(st.list[n].item.key),
-            Kind::Sep => continue,
+            Kind::Sep | Kind::Gap => continue,
         };
         // The whole height of the bar counts, down to the edge of the screen.
         let area = Rect::from_min_max(pos2(shift + x - 1.0, r.min.y.min(bar.min.y)), pos2(shift + x + w - 1.0, full.max.y + 1.0));
@@ -431,9 +476,14 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
                 let open = v.open == Some(hit);
                 if slots[i].grows {
                     let r = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.10 * down));
-                    glass_tile(&p, r, 0.10 + 0.05 * ho + 0.06 * down.max(0.0) + if open { 0.08 } else { 0.0 });
+                    // The plus stays in the background: only its outline until it is pointed at.
+                    let r = if hit == Hit::Add { r.shrink(r.width() * 0.09) } else { r };
+                    let base = if hit == Hit::Add { 0.05 } else { 0.10 };
+                    glass_tile(&p, r, base + 0.05 * ho + 0.06 * down.max(0.0) + if open { 0.08 } else { 0.0 });
                     if hit == Hit::Start {
                         start_mark(&p, r.center(), r.width() * 0.46);
+                    } else if hit == Hit::Add {
+                        glyphs::draw(&p, r.center(), r.width() * 0.46, if ho > 0.5 || open { fg() } else { dim() }, G::Plus);
                     } else {
                         glyphs::draw(&p, r.center(), r.width() * 0.50, fg(), G::Search);
                     }
@@ -529,7 +579,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
                     }
                 }
             }
-            Kind::Sep => {}
+            Kind::Sep | Kind::Gap => {}
         }
     }
 
@@ -544,7 +594,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
         }
     }
     let due = st.tip.map_or(f64::INFINITY, |t| t.1 + 0.32);
-    let want = hover.is_some() && now >= due && v.open.is_none() && !held;
+    let want = hover.is_some() && v.drop.is_none() && now >= due && v.open.is_none() && !held;
     st.tip_a.target = f32::from(u8::from(want));
     moving |= st.tip_a.update(dt, if want { 0.2 } else { 0.14 }, 1.0, 0.01);
     if let Some((hit, _)) = st.tip
@@ -558,6 +608,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
             Hit::Status => "Quick controls",
             Hit::Clock => "Calendar",
             Hit::Desktop => "Show desktop",
+            Hit::Add => "Add apps and files",
             Hit::App(k) => st.list.iter().find(|s| s.item.key == k).map_or("", |s| s.item.name.as_str()),
         };
         tip(&p, full, *r, bar.min.y, name, st.tip_a.value, ppp);
@@ -684,6 +735,9 @@ pub struct ListView<'a> {
     pub typing: bool,
     pub selected: usize,
     pub loading: bool,
+    /// In the empty search box, and when there is nothing to list.
+    pub hint: &'a str,
+    pub empty: &'a str,
     /// Text of the button at the bottom, if any.
     pub foot: Option<&'a str>,
     /// Ends need a second click (background apps); closing a window doesn't.
@@ -710,11 +764,13 @@ pub struct ListOut {
     pub animating: bool,
     pub hidden: bool,
     pub wake: Option<f64>,
+    /// The rows on screen: from, how many.
+    pub seen: (usize, usize),
 }
 
 impl Default for ListOut {
     fn default() -> Self {
-        Self { panel: Rect::NOTHING, radius: 0.0, opacity: 0.0, click: None, animating: false, hidden: false, wake: None }
+        Self { panel: Rect::NOTHING, radius: 0.0, opacity: 0.0, click: None, animating: false, hidden: false, wake: None, seen: (0, 12) }
     }
 }
 
@@ -804,7 +860,7 @@ pub fn list(ui: &mut egui::Ui, st: &mut ListUi, v: &ListView) -> ListOut {
         let max_w = bar.max.x - x - 14.0;
         let mut caret = x;
         if v.query.is_empty() {
-            let g = line_max(&p, "Search background apps", regular(14.0), faint(), max_w);
+            let g = line_max(&p, v.hint, regular(14.0), faint(), max_w);
             p.galley(pos2(x + 2.0, cy - g.size().y / 2.0), g, fg());
         } else {
             let g = line(&p, v.query, regular(15.0), fg());
@@ -849,7 +905,7 @@ pub fn list(ui: &mut egui::Ui, st: &mut ListUi, v: &ListView) -> ListOut {
         let t = if v.loading {
             "Looking…"
         } else if v.query.trim().is_empty() {
-            "Nothing is running in the background"
+            v.empty
         } else {
             "No app by that name"
         };
@@ -857,6 +913,7 @@ pub fn list(ui: &mut egui::Ui, st: &mut ListUi, v: &ListView) -> ListOut {
     }
     let first = (st.scroll.value / ROW).floor().max(0.0) as usize;
     let many = (area.height() / ROW).ceil() as usize + 1;
+    out.seen = (first, many);
     for (i, row) in v.rows.iter().enumerate().skip(first).take(many) {
         let r = Rect::from_min_size(pos2(area.min.x, area.min.y + i as f32 * ROW - st.scroll.value), vec2(area.width(), ROW));
         let hov = pointer.is_some_and(|q| r.contains(q) && area.contains(q));

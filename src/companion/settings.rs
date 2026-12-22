@@ -549,6 +549,7 @@ fn dock(ui: &mut Ui, d: &mut config::DockCfg) {
                 ("Time", &mut d.time),
                 ("Date", &mut d.date),
                 ("Show desktop", &mut d.desktop),
+                ("Add button", &mut d.add),
             ] {
                 ui.checkbox(v, label);
             }

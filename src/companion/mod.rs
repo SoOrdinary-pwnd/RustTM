@@ -15,6 +15,7 @@ mod clips;
 mod controls;
 mod dock;
 mod dock_ui;
+mod drop;
 mod fonts;
 mod genie;
 mod glass;

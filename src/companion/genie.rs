@@ -40,6 +40,8 @@ pub enum Cmd {
     /// The dock is being used: get the GPU ready.
     Warm,
     /// This window has just opened (`since`).
+    /// A window was made that will be shown in a moment.
+    Soon { hwnd: isize, icon: Area },
     Opened { hwnd: isize, icon: Area, since: Instant },
     Minimise { hwnd: isize, icon: Area },
     Restore { hwnd: isize, icon: Area, to: Area },
@@ -109,6 +111,8 @@ fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
     let mut failed = false;
     let mut shots: HashMap<isize, Shot> = HashMap::new();
     let mut queue: VecDeque<Cmd> = VecDeque::new();
+    // Windows that were poured out already (Windows tells about them again afterwards).
+    let mut done: VecDeque<isize> = VecDeque::new();
     loop {
         let cmd = match queue.pop_front() {
             Some(c) => c,
@@ -155,6 +159,7 @@ fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
         match cmd {
             Cmd::Warm | Cmd::Shoot(_) | Cmd::Close(_) => {}
             Cmd::Forget(h) => {
+                done.retain(|d| *d != h);
                 shots.remove(&h);
             }
             Cmd::Minimise { hwnd, icon } => {
@@ -220,7 +225,7 @@ fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
                         });
                     }
                     // Minimised some other way: there is no picture of it yet.
-                    _ => reveal(g, below, more, hwnd, icon, to, false, || {
+                    _ => reveal(g, below, more, hwnd, icon, to, false, None, || {
                         quietly(|| {
                             wins::activate(hwnd);
                             settle(|| !wins::minimized(hwnd))
@@ -231,29 +236,141 @@ fn run(rx: Receiver<Cmd>, class: PCWSTR, screen: RECT, below: HWND) {
                     wins::activate(hwnd);
                 }
             }
+            Cmd::Soon { hwnd, icon } => {
+                let Some(g) = gpu.as_mut() else { continue };
+                let mut more = more;
+                if !done.contains(&hwnd)
+                    && let Some((hwnd, icon, behind)) = await_window(g, below, &mut more, (hwnd, icon))
+                    && let Some(at) = area_of(hwnd)
+                {
+                    done.push_back(hwnd);
+                    if done.len() > 8 {
+                        done.pop_front();
+                    }
+                    reveal(g, below, more, hwnd, icon, at, true, Some(behind), || {});
+                }
+                g.lower();
+            }
             Cmd::Opened { hwnd, icon, since } => {
+                if done.contains(&hwnd) {
+                    continue;
+                }
                 if let (Some(g), Some(r)) = (gpu.as_mut(), wins::bounds(hwnd))
                     && since.elapsed() < LATE
                 {
                     let at = [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32];
-                    reveal(g, below, more, hwnd, icon, at, true, || {});
+                    reveal(g, below, more, hwnd, icon, at, true, None, || {});
                 }
             }
         }
     }
 }
 
-/// Pour a window out of its icon that is on screen already, or gets there with `open`.
-fn reveal(g: &mut Gpu, below: HWND, more: Next, hwnd: isize, icon: Area, to: Area, fresh: bool, open: impl FnOnce()) {
-    // What is there without the window, with room for its shadow.
-    const M: f32 = 26.0;
-    let around = |a: Area| [a[0] - M, a[1] - M, a[2] + 2.0 * M, a[3] + 2.0 * M];
-    if !grab(around(to)).is_some_and(|(w, h, px, at)| g.backdrop(w, h, &px, at).is_ok()) {
-        return open();
+/// A part of the screen: width, height, BGRA pixels, where.
+type Pic = (usize, usize, Vec<u8>, Area);
+
+/// Room for a window's shadow.
+const MARGIN: f32 = 26.0;
+
+fn around(a: Area) -> Area {
+    [a[0] - MARGIN, a[1] - MARGIN, a[2] + 2.0 * MARGIN, a[3] + 2.0 * MARGIN]
+}
+
+fn area_of(h: isize) -> Option<Area> {
+    wins::bounds(h).map(|r| [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32])
+}
+
+/// A window is about to show up. Its place is covered with what is behind it *before* that:
+/// Windows only says that a window is visible once it can be seen, which is too late.
+/// Returns the window that came up, its icon, and the screen without it.
+fn await_window(g: &mut Gpu, below: HWND, more: &mut Next, first: (isize, Area)) -> Option<(isize, Area, Pic)> {
+    // The cover must not end up in its own pictures of the screen.
+    let unseen = g.unseen(true);
+    let start = Instant::now();
+    let mut soon = vec![first];
+    let mut behind: Option<Pic> = None;
+    let up = |v: &[(isize, Area)]| v.iter().copied().find(|c| wins::is_app_window(HWND(c.0 as *mut _)));
+    loop {
+        more.poll();
+        let mut wanted = false;
+        more.queue.retain(|c| match c {
+            Cmd::Soon { hwnd, icon } => {
+                if !soon.iter().any(|s| s.0 == *hwnd) {
+                    soon.push((*hwnd, *icon));
+                }
+                false
+            }
+            Cmd::Warm => false,
+            // One of these: it is noticed right below.
+            Cmd::Opened { hwnd, .. } if soon.iter().any(|s| s.0 == *hwnd) => false,
+            Cmd::Forget(_) | Cmd::Shoot(_) => true,
+            _ => {
+                wanted = true;
+                true
+            }
+        });
+        soon.retain(|c| unsafe { IsWindow(Some(HWND(c.0 as *mut _))) }.as_bool());
+        if let Some(c) = up(&soon) {
+            if g.suits(c.0) {
+                if let Some(b) = behind.take() {
+                    return Some((c.0, c.1, b));
+                }
+                break;
+            }
+            soon.retain(|s| s.0 != c.0);
+        }
+        if soon.is_empty() || wanted || start.elapsed() > Duration::from_secs(4) {
+            break;
+        }
+        if unseen || behind.is_none() {
+            let now = grab([g.origin.0, g.origin.1, g.size.0, g.size.1]);
+            // Came up while the picture was taken: it may be in it.
+            if up(&soon).is_none() && now.is_some() {
+                behind = now;
+            }
+        }
+        if let (Some((w, h, px, a)), Some(at)) = (&behind, soon.last().and_then(|s| area_of(s.0)))
+            && let Some((w, h, px, a)) = cut(px, *w, *h, *a, around(at))
+            && !(g.backdrop(w, h, &px, a).is_ok() && g.raise(below) && g.draw([0.0; 4], [0.0; 4], 0.0, 1.0))
+        {
+            break;
+        }
+        for _ in 0..5 {
+            std::thread::sleep(Duration::from_millis(3));
+            pump();
+            if up(&soon).is_some() {
+                break;
+            }
+        }
     }
+    g.lower();
+    None
+}
+
+/// Pour a window out of its icon that is on screen already, or gets there with `open`.
+/// `fresh`: its program has only just started. `behind`: the screen without it, if known.
+#[allow(clippy::too_many_arguments)]
+fn reveal(g: &mut Gpu, below: HWND, more: Next, hwnd: isize, icon: Area, to: Area, fresh: bool, behind: Option<Pic>, open: impl FnOnce()) {
+    let known = behind.is_some();
+    let place = behind.as_ref().map_or_else(|| grab(around(to)), |(w, h, px, a)| cut(px, *w, *h, *a, around(to)));
+    let Some(place) = place.filter(|(w, h, px, at)| g.backdrop(*w, *h, px, *at).is_ok()) else {
+        g.lower();
+        return open();
+    };
     let mut open = Some(open);
+    let mut behind = behind;
     let mut at = to;
     g.view = None;
+    // Store apps show a plain page with their icon first.
+    let store = fresh && wins::class_of(HWND(hwnd as *mut _)) == "ApplicationFrameWindow";
+    let limit = if store {
+        800
+    } else if fresh && !wins::above_us(hwnd) {
+        350
+    } else {
+        130
+    };
+    let limit = Duration::from_millis(limit);
     g.play(below, more, |g, step| match step {
         0 => {
             if !g.draw([0.0; 4], [0.0; 4], 0.0, 1.0) {
@@ -262,21 +379,19 @@ fn reveal(g: &mut Gpu, below: HWND, more: Next, hwnd: isize, icon: Area, to: Are
             if let Some(f) = open.take() {
                 f();
             }
+            if fresh && !known {
+                let _ = unsafe { DwmFlush() };
+                behind = grab([g.origin.0, g.origin.1, g.size.0, g.size.1]);
+            }
             // Many programs show an empty window first: give them a moment for their content.
             // One that is only just starting gets longer, and often still changes its size: with
             // the cover on, the screen shows what is behind it wherever it goes.
-            let behind = fresh.then(|| {
-                let _ = unsafe { DwmFlush() };
-                grab([g.origin.0, g.origin.1, g.size.0, g.size.1])
-            }).flatten();
-            let limit = Duration::from_millis(if fresh && !wins::above_us(hwnd) { 550 } else { 130 });
             let start = Instant::now();
             let mut moved = start;
             let mut best: Option<Shot> = None;
             while start.elapsed() < limit {
                 if fresh {
-                    let Some(r) = wins::bounds(hwnd) else { return Then::Stop };
-                    let now = [r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32];
+                    let Some(now) = area_of(hwnd) else { return Then::Stop };
                     if now != at {
                         (at, moved) = (now, Instant::now());
                         best = None;
@@ -289,7 +404,7 @@ fn reveal(g: &mut Gpu, below: HWND, more: Next, hwnd: isize, icon: Area, to: Are
                     }
                 }
                 if let Some(s) = shoot(hwnd) {
-                    let full = !plain(&s);
+                    let full = !plain(&s, if store { 40 } else { 0 });
                     best = Some(s);
                     if full && (!fresh || moved.elapsed() > Duration::from_millis(40)) {
                         break;
@@ -298,10 +413,15 @@ fn reveal(g: &mut Gpu, below: HWND, more: Next, hwnd: isize, icon: Area, to: Are
                 std::thread::sleep(Duration::from_millis(18));
                 pump();
             }
+            behind = None;
             // An administrator's window can't be asked for its picture: take it off the screen.
-            drop(behind);
             let best = best.or_else(|| g.look_under(hwnd));
+            if known {
+                g.unseen(false);
+            }
             match best {
+                // It was on the screen already: a second one flying in would look wrong.
+                Some(s) if fresh && !known && shows(&place, &s) => Then::Stop,
                 Some(s) if g.picture(s.w, s.h, &s.px).is_ok() => {
                     at = s.at;
                     Then::Pour { from: 1.0, to: 0.0, at, icon }
@@ -313,6 +433,25 @@ fn reveal(g: &mut Gpu, below: HWND, more: Next, hwnd: isize, icon: Area, to: Are
         _ => Then::Stop,
     });
     g.under = None;
+}
+
+/// Is this window in this picture of the screen?
+fn shows((w, h, px, a): &Pic, s: &Shot) -> bool {
+    let (mut same, mut all) = (0, 0);
+    for j in 1..24 {
+        for i in 1..24 {
+            let (u, v) = (i as f32 / 24.0, j as f32 / 24.0);
+            let (x, y) = (s.at[0] + s.at[2] * u - a[0], s.at[1] + s.at[3] * v - a[1]);
+            if x < 0.0 || y < 0.0 || x as usize >= *w || y as usize >= *h {
+                continue;
+            }
+            let p = (y as usize * w + x as usize) * 4;
+            let q = ((v * s.h as f32) as usize * s.w + (u * s.w as f32) as usize) * 4;
+            all += 1;
+            same += usize::from((0..3).all(|c| px[p + c].abs_diff(s.px[q + c]) <= 14));
+        }
+    }
+    all > 0 && same * 100 >= all * 88
 }
 
 // ---------------- windows ----------------
@@ -374,8 +513,9 @@ fn shoot(h: isize) -> Option<Shot> {
     rx.recv_timeout(Duration::from_millis(120)).ok().flatten()
 }
 
-/// Is there nothing in the picture but one colour?
-fn plain(s: &Shot) -> bool {
+/// Is there nothing in the picture but one colour? `spare`: this many of the 576 points looked
+/// at may differ (an icon in the middle).
+fn plain(s: &Shot, spare: usize) -> bool {
     let at = |x: usize, y: usize| {
         let i = (y * s.w + x) * 4;
         [s.px[i], s.px[i + 1], s.px[i + 2]]
@@ -383,7 +523,8 @@ fn plain(s: &Shot) -> bool {
     // Below the title bar, which is there from the start.
     let (x0, y0) = (s.w / 12, s.h / 6);
     let first = at(x0, y0);
-    (0..24).all(|j| (0..24).all(|i| at(x0 + (s.w - 2 * x0) * i / 24, y0 + (s.h - y0) * j / 25) == first))
+    let other = |i: usize, j: usize| at(x0 + (s.w - 2 * x0) * i / 24, y0 + (s.h - y0) * j / 25) != first;
+    (0..24 * 24).filter(|n| other(n % 24, n / 24)).take(spare + 1).count() <= spare
 }
 
 /// This part of the screen as it is now.
@@ -588,7 +729,7 @@ impl Next<'_> {
 
     /// Someone is waiting: hurry.
     fn waiting(&self) -> bool {
-        self.queue.iter().any(|c| matches!(c, Cmd::Opened { .. } | Cmd::Minimise { .. } | Cmd::Restore { .. }))
+        self.queue.iter().any(|c| matches!(c, Cmd::Soon { .. } | Cmd::Opened { .. } | Cmd::Minimise { .. } | Cmd::Restore { .. }))
     }
 }
 
@@ -605,6 +746,9 @@ struct Gpu {
     /// What is drawn below the picture, and where.
     under: Option<(ID3D11ShaderResourceView, Area)>,
     scale: f32,
+    /// On the screen now / left out of pictures of it.
+    up: bool,
+    hidden: bool,
     _dcomp: (IDCompositionDevice, IDCompositionTarget, IDCompositionVisual),
 }
 
@@ -747,7 +891,9 @@ impl Gpu {
                 target: rtv,
                 consts,
                 view: None,
-                under: None,
+                up: false,
+            hidden: false,
+            under: None,
                 scale,
                 _dcomp: (dc, target, visual),
             })
@@ -850,14 +996,59 @@ impl Gpu {
         }
     }
 
-    /// Run through the steps `plan` gives. Returns false when it had to stop early.
-    fn play(&mut self, below: HWND, mut next: Next, mut plan: impl FnMut(&mut Self, usize) -> Then) -> bool {
+    /// Put the overlay on the screen, empty. Stays as it is when it is there already.
+    fn raise(&mut self, below: HWND) -> bool {
+        if self.up {
+            return true;
+        }
         // An empty first frame, so nothing from last time flashes up.
         if !self.draw([0.0; 4], [0.0; 4], 0.0, 0.0) {
             return false;
         }
+        self.up = true;
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(below), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        true
+    }
+
+    fn lower(&mut self) {
+        if std::mem::take(&mut self.up) {
+            self.draw([0.0; 4], [0.0; 4], 0.0, 0.0);
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+                self.ctx.PSSetShaderResources(0, Some(&[None]));
+            }
+            self.view = None;
+            self.under = None;
+            pump();
+        }
+        self.unseen(false);
+    }
+
+    /// Leave the overlay out of pictures of the screen. False = this Windows can't.
+    fn unseen(&mut self, on: bool) -> bool {
+        if self.hidden != on {
+            self.hidden = on && unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok();
+            if !on {
+                let _ = unsafe { SetWindowDisplayAffinity(self.hwnd, WDA_NONE) };
+            }
+        }
+        self.hidden
+    }
+
+    /// Splash screens, tiny windows and full-screen ones just open.
+    fn suits(&self, h: isize) -> bool {
+        let w = HWND(h as *mut _);
+        let Some(a) = area_of(h) else { return false };
+        let full = a[0] <= self.origin.0 && a[1] <= self.origin.1 && a[0] + a[2] >= self.origin.0 + self.size.0 && a[1] + a[3] >= self.origin.1 + self.size.1;
+        !wins::is_splash(w) && a[2] >= 120.0 && a[3] >= 80.0 && (!full || unsafe { IsZoomed(w) }.as_bool())
+    }
+
+    /// Run through the steps `plan` gives. Returns false when it had to stop early.
+    fn play(&mut self, below: HWND, mut next: Next, mut plan: impl FnMut(&mut Self, usize) -> Then) -> bool {
+        if !self.raise(below) {
+            return false;
         }
         let mut ok = true;
         // No animation has more steps than this: whatever a plan says, it ends.
@@ -889,14 +1080,7 @@ impl Gpu {
                 break;
             }
         }
-        self.draw([0.0; 4], [0.0; 4], 0.0, 0.0);
-        unsafe {
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
-            self.ctx.PSSetShaderResources(0, Some(&[None]));
-        }
-        self.view = None;
-        self.under = None;
-        pump();
+        self.lower();
         ok
     }
 
@@ -972,13 +1156,13 @@ mod tests {
     #[test]
     fn empty_windows_are_recognised() {
         let mut s = Shot { w: 120, h: 90, px: vec![40; 120 * 90 * 4], at: [0.0; 4], taken: Instant::now(), kept: false };
-        assert!(plain(&s));
+        assert!(plain(&s, 0));
         // A title bar alone doesn't count, content does.
         s.px[..120 * 10 * 4].fill(200);
-        assert!(plain(&s));
+        assert!(plain(&s, 0));
         for y in 40..60 {
             s.px[(y * 120 + 30) * 4..(y * 120 + 80) * 4].fill(220);
         }
-        assert!(!plain(&s));
+        assert!(!plain(&s, 0));
     }
 }

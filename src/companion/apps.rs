@@ -13,19 +13,20 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, HGDIOBJ,
     ReleaseDC,
 };
+use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IBindCtx,
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOS_FILEMUSTEXIST, FileOpenDialog, IEnumShellItems, IFileOpenDialog, IShellItem, IShellItemImageFactory,
+    BHID_EnumItems, FOS_FILEMUSTEXIST, FOS_NODEREFERENCELINKS, IShellItem2, FileOpenDialog, IEnumShellItems, IFileOpenDialog, IShellItem, IShellItemImageFactory,
     SHCreateItemFromParsingName, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
 };
 use windows::core::{HSTRING, w};
 
 pub use crate::sys::fileinfo::ComGuard;
 
-use super::config::{CLAUDE_TARGET, RUSTTM_TARGET};
+use super::config::{CLAUDE_TARGET, RUSTTM_TARGET, Shortcut};
 
 /// An installed app as Start lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +155,104 @@ pub fn icon(target: &str, size: i32) -> Option<(usize, usize, Vec<u8>)> {
 pub fn is_url(t: &str) -> bool {
     let l = t.trim().to_lowercase();
     l.starts_with("http://") || l.starts_with("https://")
+}
+
+/// The program behind an app from Start, with its arguments. `None` for Store apps. Needs COM.
+pub fn program_of(target: &str) -> Option<(std::path::PathBuf, String)> {
+    if !target.to_lowercase().starts_with("shell:appsfolder\\") {
+        return None;
+    }
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(target), None::<&IBindCtx>).ok()?;
+        let text = |k| {
+            let p = item.GetString(k).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as *const c_void));
+            s
+        };
+        let exe = text(&PKEY_Link_TargetParsingPath).filter(|p| p.to_lowercase().ends_with(".exe"))?;
+        Some((exe.into(), text(&PKEY_Link_Arguments).unwrap_or_default()))
+    }
+}
+
+/// `%APPDATA%\\RustTM\\pins`: copies of shortcuts that were dragged onto the dock, so they keep
+/// working when the one on the desktop is deleted.
+fn pins_dir() -> Option<std::path::PathBuf> {
+    crate::settings::dir().map(|d| d.join("pins"))
+}
+
+/// What to pin for a dragged or chosen file, folder or web address.
+pub fn shortcut_for(path: &str) -> Option<Shortcut> {
+    let path = path.trim();
+    if is_url(path) {
+        let host = path.split("//").nth(1)?.split(['/', '?', '#']).next()?.trim_start_matches("www.");
+        return (!host.is_empty()).then(|| Shortcut { name: host.to_string(), target: path.to_string() });
+    }
+    let p = Path::new(path);
+    if !p.exists() {
+        return None;
+    }
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let part = |o: Option<&std::ffi::OsStr>| o.map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty());
+    let name = if p.is_file() && ext == "exe" {
+        program_name(path)
+    } else if p.is_file() && matches!(ext.as_str(), "lnk" | "url") {
+        part(p.file_stem())?
+    } else {
+        // A whole drive has no name of its own.
+        part(p.file_name()).unwrap_or_else(|| path.to_string())
+    };
+    let target = if matches!(ext.as_str(), "lnk" | "url") { keep(p, &name, &ext).unwrap_or_else(|| path.to_string()) } else { path.to_string() };
+    Some(Shortcut { name, target })
+}
+
+/// Copy a shortcut into our own folder. The same one twice stays one.
+fn keep(p: &Path, name: &str, ext: &str) -> Option<String> {
+    let dir = pins_dir()?;
+    if p.starts_with(&dir) || p.to_string_lossy().contains("\\User Pinned\\") {
+        return None;
+    }
+    let data = std::fs::read(p).ok().filter(|d| d.len() < 1 << 20)?;
+    std::fs::create_dir_all(&dir).ok()?;
+    for n in 1..50 {
+        let to = dir.join(if n == 1 { format!("{name}.{ext}") } else { format!("{name} ({n}).{ext}") });
+        match std::fs::read(&to) {
+            Ok(old) if old == data => return Some(to.display().to_string()),
+            Ok(_) => {}
+            Err(_) => {
+                std::fs::write(&to, &data).ok()?;
+                return Some(to.display().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Something is no longer pinned anywhere: its copy can go.
+pub fn forget(target: &str) {
+    if let Some(d) = pins_dir()
+        && Path::new(target).parent() == Some(d.as_path())
+    {
+        let _ = std::fs::remove_file(target);
+    }
+}
+
+/// Opens in some other program instead of being one itself.
+pub fn is_document(target: &str) -> bool {
+    let t = target.to_lowercase();
+    !(t == RUSTTM_TARGET || t == CLAUDE_TARGET || t.starts_with("shell:") || [".exe", ".lnk", ".bat", ".cmd", ".msc", ".appref-ms"].iter().any(|e| t.ends_with(e)))
+}
+
+/// Ask for a file to put into the dock. Blocks until the dialog closes. Needs COM.
+pub fn browse_file() -> Option<String> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetTitle(w!("Add to the dock"));
+        // A shortcut itself, not what it leads to.
+        let _ = dlg.SetOptions(FOS_FILEMUSTEXIST | FOS_NODEREFERENCELINKS);
+        dlg.Show(None).ok()?;
+        display_name(&dlg.GetResult().ok()?, SIGDN_DESKTOPABSOLUTEPARSING)
+    }
 }
 
 /// Ask for a program (.exe / shortcut). Blocks until the dialog closes. Needs COM.

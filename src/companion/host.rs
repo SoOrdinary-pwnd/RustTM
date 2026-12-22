@@ -578,6 +578,17 @@ impl App {
         self.sync_dock();
     }
 
+    /// Put what was dropped on (or chosen for) the dock into it.
+    fn pin_new(&mut self) {
+        let new = self.dock.as_mut().map(|d| d.take_new()).unwrap_or_default();
+        if !new.is_empty() {
+            self.edit_dock(|c| {
+                let pins = c.pins.get_or_insert_default();
+                new.into_iter().for_each(|(s, at)| dock::place(pins, s, at));
+            });
+        }
+    }
+
     /// Close the island with its little exit; it is destroyed when that has played.
     fn leave_island(&mut self) {
         match self.island.as_mut() {
@@ -2138,6 +2149,25 @@ fn run_dock(ask: Ask) {
                 }
             });
         }
+        Ask::Pin => {
+            with_app(App::pin_new);
+        }
+        Ask::Browse => {
+            let Some(host) = with_app(|a| a.host.0 as isize) else { return };
+            launch::allow_foreground();
+            // The dialog has its own thread, so the dock keeps moving meanwhile.
+            let _ = std::thread::Builder::new().name("companion-browse".into()).spawn(move || unsafe {
+                use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+                if OleInitialize(None).is_err() {
+                    return;
+                }
+                if let Some(p) = apps::browse_file() {
+                    super::drop::give(vec![p]);
+                    let _ = PostMessageW(Some(HWND(host as *mut _)), dock::WM_DRAG, WPARAM(super::drop::DROPPED), LPARAM(i32::MAX as isize));
+                }
+                OleUninitialize();
+            });
+        }
         Ask::Menu(hit) => dock_menu(hit),
         Ask::StartItem(id) => start_item_menu(id),
         Ask::Power(p) => power::run(p),
@@ -2219,6 +2249,7 @@ fn dock_menu(hit: Option<Hit>) {
         Some(Hit::Status) => Some("Remove quick controls"),
         Some(Hit::Clock) => Some("Remove the date and time"),
         Some(Hit::Desktop) => Some("Remove Show desktop"),
+        Some(Hit::Add) => Some("Remove the add button"),
         _ => None,
     };
     if let Some((_, i)) = &app {
@@ -2277,7 +2308,10 @@ fn dock_menu(hit: Option<Hit>) {
                         let pins = c.pins.get_or_insert_default();
                         match i.pin {
                             Some(n) if n < pins.len() => {
-                                pins.remove(n);
+                                let gone = pins.remove(n).target;
+                                if !c.start_pins.iter().flatten().any(|p| p.target == gone) {
+                                    apps::forget(&gone);
+                                }
                             }
                             _ if pins.len() < config::MAX_PINS => pins.push(config::Shortcut { name: i.name.clone(), target: i.target.clone() }),
                             _ => {}
@@ -2344,6 +2378,7 @@ fn dock_menu(hit: Option<Hit>) {
                     Some(Hit::Status) => c.status = false,
                     Some(Hit::Clock) => (c.time, c.date) = (false, false),
                     Some(Hit::Desktop) => c.desktop = false,
+                    Some(Hit::Add) => c.add = false,
                     _ => {}
                 })
             });
@@ -2465,6 +2500,14 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                 if let Some(d) = a.dock.as_mut() {
                     let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
                     d.appeared(wp.0 as isize, now.wrapping_sub(lp.0 as u32).min(60_000));
+                }
+            });
+            return LRESULT(0);
+        }
+        dock::WM_DRAG => {
+            with_app(|a| {
+                if a.dock.as_mut().is_some_and(|d| d.dragged(wp.0, lp.0 as i32)) {
+                    a.pin_new();
                 }
             });
             return LRESULT(0);
@@ -2695,6 +2738,8 @@ pub fn run() {
     unsafe {
         // Per-monitor DPI aware (v2): crisp at 125 % / 150 %, exact pixel positions.
         SetProcessDpiAwarenessContext(-4);
+        // For files dragged onto the dock.
+        let _ = windows::Win32::System::Ole::OleInitialize(None);
     }
     let Ok(hinst) = (unsafe { GetModuleHandleW(None) }) else { return };
     let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();

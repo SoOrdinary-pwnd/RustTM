@@ -77,6 +77,16 @@ pub fn is_app_window(w: HWND) -> bool {
     }
 }
 
+/// Will this window, not shown yet, be one that Alt+Tab lists?
+pub fn may_open(w: HWND) -> bool {
+    unsafe {
+        let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+        let app = ex & WS_EX_APPWINDOW.0 != 0;
+        let owned = GetWindow(w, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+        !is_splash(w) && (app || (ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0 && !owned))
+    }
+}
+
 /// A splash screen: no frame, no title bar. The real window is still to come.
 pub fn is_splash(w: HWND) -> bool {
     let s = unsafe { GetWindowLongPtrW(w, GWL_STYLE) } as u32;
@@ -261,6 +271,12 @@ pub fn matches(target: &str, resolved: Option<&(PathBuf, String)>, key: &str) ->
     if t == key || (t == super::config::RUSTTM_TARGET && is_rusttm(key)) {
         return true;
     }
+    // Apps from the Store that are ordinary programs: "Name_Publisher!App" lives in
+    // …\\WindowsApps\\Name_version_cpu__Publisher\\.
+    if let Some((name, publisher)) = t.strip_prefix("shell:appsfolder\\").and_then(|i| i.split_once('!')).and_then(|(f, _)| f.rsplit_once('_')) {
+        let folder = key.split_once("\\windowsapps\\").and_then(|(_, k)| k.split('\\').next()).unwrap_or("");
+        return !name.is_empty() && folder.starts_with(&format!("{name}_")) && folder.ends_with(&format!("_{publisher}"));
+    }
     let Some((exe, args)) = resolved else { return false };
     let exe = exe.to_string_lossy().to_lowercase();
     if exe == key {
@@ -345,6 +361,9 @@ mod tests {
         let r = |p: &str, a: &str| Some((PathBuf::from(p), a.to_string()));
         assert!(matches("rusttm:", None, r"c:\p\rusttm.exe") && !matches("rusttm:", None, r"c:\p\notrusttm.exe"));
         assert!(matches("rusttm:", None, r"c:\p\rusttm.old-123.exe") && !matches("rusttm:", None, r"c:\p\rusttm-setup.exe"));
+        let pad = r"shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App";
+        assert!(matches(pad, None, r"c:\program files\windowsapps\microsoft.windowsnotepad_11.2510.14.0_x64__8wekyb3d8bbwe\notepad\notepad.exe"));
+        assert!(!matches(pad, None, r"c:\program files\windowsapps\microsoft.windowsnotepadx_1_x64__8wekyb3d8bbwe\n.exe") && !matches(pad, None, r"c:\windows\notepad.exe"));
         assert!(matches(r"C:\Apps\Steam.exe", None, r"c:\apps\steam.exe"));
         assert!(matches(r"C:\pins\Chrome.lnk", r(r"C:\G\chrome.exe", "").as_ref(), r"c:\g\chrome.exe"));
         let d = r(r"C:\L\Discord\Update.exe", "--processStart Discord.exe");

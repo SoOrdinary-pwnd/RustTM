@@ -73,6 +73,8 @@ pub struct DockCfg {
     pub time: bool,
     pub date: bool,
     pub desktop: bool,
+    /// The plus: add apps and files.
+    pub add: bool,
     /// Icons grow under the pointer.
     pub magnify: bool,
     /// Windows pour out of their icon and back into it.
@@ -105,6 +107,7 @@ impl Default for DockCfg {
             time: true,
             date: true,
             desktop: true,
+            add: true,
             magnify: true,
             genie: true,
             auto_hide: false,

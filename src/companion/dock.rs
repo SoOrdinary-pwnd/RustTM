@@ -25,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
 use super::config::{self, Config, DockCfg, MAX_PINS, Shortcut};
+use super::drop::{self, Landing};
 use super::dock_ui::{self, Battery, DockUi, Hit, Icon, Item, ListHit, ListUi, ListView, Row};
 use super::genie::{self, Genie};
 use super::glass::Glass;
@@ -54,6 +55,10 @@ pub enum Ask {
     Power(super::island::PowerAction),
     /// Look for what was typed in Start everywhere.
     StartSearch,
+    /// Put what is in [`Dock::take_new`] into the dock.
+    Pin,
+    /// Choose a file for the dock.
+    Browse,
     /// Right-click menu of a button (or of the dock itself).
     Menu(Option<Hit>),
 }
@@ -63,6 +68,9 @@ struct List {
     glass: Option<Glass>,
     ui: ListUi,
     from: Hit,
+    /// All apps, to choose some for the dock.
+    adding: bool,
+    seen: (usize, usize),
     /// The app whose windows these are, or `None` for the background apps.
     app: Option<String>,
     name: String,
@@ -97,6 +105,16 @@ struct StartWin {
 }
 
 pub struct Dock {
+    /// Take the files dragged onto the dock (closed before the windows are).
+    landings: Vec<Landing>,
+    /// Something is dragged over the dock: before which pin it would land.
+    drag: Option<usize>,
+    /// To be pinned (or, from the list, taken off again), and where.
+    new: Vec<(Shortcut, Option<usize>)>,
+    /// A file or folder was opened by this icon: the next window is its.
+    document: Option<u64>,
+    /// New windows whose place is covered already.
+    announced: HashSet<isize>,
     start: Option<StartWin>,
     start_data: Arc<Mutex<StartData>>,
     /// Something was opened whose window can't be told beforehand (from Start, settings …).
@@ -158,6 +176,8 @@ pub const WM_APPBAR: u32 = WM_APP + 20;
 /// A mouse button went down in the window in `wParam`.
 pub const WM_PRESS: u32 = WM_APP + 21;
 pub const WM_APPEARED: u32 = WM_APP + 22;
+/// Files over the dock: see [`super::drop`].
+pub const WM_DRAG: u32 = WM_APP + 23;
 
 fn battery() -> Option<Battery> {
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -238,7 +258,13 @@ impl Dock {
             let _ = SetLayeredWindowAttributes(sensor, COLORREF(0), 1, LWA_ALPHA);
             let _ = RegisterShellHookWindow(host);
         }
+        let landings = [s.hwnd, sensor].into_iter().filter_map(|w| Landing::new(w, host, WM_DRAG)).collect();
         let mut d = Self {
+            landings,
+            drag: None,
+            new: Vec::new(),
+            document: None,
+            announced: HashSet::new(),
             start: None,
             start_data: Arc::default(),
             started: None,
@@ -316,6 +342,9 @@ impl Dock {
         }
         self.refresh();
         self.fill_start();
+        if self.list.as_ref().is_some_and(|l| l.adding) {
+            self.fill_list();
+        }
         self.wake();
     }
 
@@ -409,8 +438,13 @@ impl Dock {
             }
         }
         for p in self.cfg.pins.iter().flatten() {
-            if p.target.to_lowercase().ends_with(".lnk") && !self.resolved.contains_key(&p.target) {
+            if self.resolved.contains_key(&p.target) {
+                continue;
+            }
+            if p.target.to_lowercase().ends_with(".lnk") {
                 self.resolved.insert(p.target.clone(), crate::sys::fileinfo::resolve_shortcut(std::path::Path::new(&p.target)));
+            } else if p.target.starts_with("shell:") {
+                self.resolved.insert(p.target.clone(), apps::program_of(&p.target));
             }
         }
         for w in &self.wins {
@@ -449,13 +483,17 @@ impl Dock {
         {
             key = k;
         }
+        if let Some(k) = self.document.take() {
+            key = k;
+        }
         self.launching.remove(&key);
         if self.expected.remove(&key).is_none() && self.started.take_if(|t| t.elapsed() < Duration::from_secs(9)).is_none() {
             return;
         }
         let Some(r) = wins::bounds(w.hwnd) else { return };
         // Games and full-screen windows are left alone.
-        let full = r.left <= self.screen.left && r.top <= self.screen.top && r.right >= self.screen.right && r.bottom >= self.screen.bottom;
+        let full = r.left <= self.screen.left && r.top <= self.screen.top && r.right >= self.screen.right && r.bottom >= self.screen.bottom
+            && !unsafe { IsZoomed(HWND(w.hwnd as *mut _)) }.as_bool();
         if full || is_game(&w.key) || wins::minimized(w.hwnd) {
             return;
         }
@@ -481,7 +519,22 @@ impl Dock {
     /// A window has just become visible, `ago` milliseconds back.
     pub fn appeared(&mut self, w: isize, ago: u32) {
         let hwnd = HWND(w as *mut _);
-        if !self.waiting() || self.seen.contains(&w) || !wins::is_app_window(hwnd) {
+        if !self.waiting() || self.seen.contains(&w) {
+            return;
+        }
+        if !wins::is_app_window(hwnd) {
+            // Just made, or still covered by Windows: its place is prepared before it can be seen.
+            if !self.announced.contains(&w) && wins::may_open(hwnd) && let Some(win) = self.known.look(hwnd) {
+                let key = self.key_of(&win);
+                let mine = if win.key.is_empty() { self.expected.keys().next().copied() } else { self.expected.contains_key(&key).then_some(key) };
+                let icon = self.document.or(mine).unwrap_or(key);
+                if (mine.is_some() || self.started.is_some()) && !is_game(&win.key) {
+                    self.announced.insert(w);
+                    if let Some(g) = &self.genie {
+                        g.send(genie::Cmd::Soon { hwnd: w, icon: self.home_of(icon) });
+                    }
+                }
+            }
             return;
         }
         let Some(r) = wins::bounds(w) else { return };
@@ -550,6 +603,7 @@ impl Dock {
         if let Some(g) = &self.genie {
             g.send(genie::Cmd::Warm);
             self.started = Some(Instant::now());
+            self.document = None;
             self.await_window();
         }
     }
@@ -652,7 +706,7 @@ impl Dock {
         !self.fullscreen
             && self.peek.is_none()
             && !self.leaving
-            && (!self.cfg.auto_hide || self.out.over || self.list.is_some() || self.start.is_some() || self.out_until.is_some())
+            && (!self.cfg.auto_hide || self.drag.is_some() || self.out.over || self.list.is_some() || self.start.is_some() || self.out_until.is_some())
     }
 
     /// Draw again; comes back first when it was hidden and shouldn't be any more.
@@ -683,6 +737,7 @@ impl Dock {
                 self.keep_warm();
             } else if self.appears.take().is_some() {
                 self.seen.clear();
+                self.announced.clear();
             }
         }
         if self.out_until.is_some_and(|t| t <= soon) {
@@ -713,6 +768,7 @@ impl Dock {
         }
         if self.list.as_ref().is_some_and(|l| l.s.due.is_some_and(|d| d <= soon)) {
             self.paint_list(at, &mut next, icons, tx);
+            asks.extend(self.ask.take());
         }
         if self.start.as_ref().is_some_and(|l| l.s.due.is_some_and(|d| d <= soon)) {
             self.paint_start(at, &mut next, icons, tx, &mut asks);
@@ -750,6 +806,8 @@ impl Dock {
             time: c.time,
             date: c.date,
             desktop: c.desktop,
+            add: c.add && self.cfg.pins.as_ref().is_none_or(|p| p.len() < MAX_PINS),
+            drop: self.drag,
             battery: self.battery,
             size: self.size(),
             magnify: c.magnify,
@@ -804,6 +862,49 @@ impl Dock {
         }
     }
 
+    // ---------------- things dragged onto the dock ----------------
+
+    /// `x` on the screen. Returns true when there is something to pin.
+    pub fn dragged(&mut self, what: usize, x: i32) -> bool {
+        if what == drop::LEFT {
+            self.drag = None;
+            self.out_until = Some(Instant::now() + Duration::from_millis(1200));
+            self.wake();
+            return false;
+        }
+        if self.leaving || self.peek.is_some() {
+            return false;
+        }
+        self.close_list();
+        let q = (x - self.s.pos.0) as f32 / self.s.scale;
+        let keys: Vec<u64> = self.pins().iter().map(pin_key).collect();
+        let at = self.out.hits.iter().filter(|(h, r)| matches!(h, Hit::App(k) if keys.contains(k)) && r.center().x < q).count();
+        if what == drop::OVER {
+            if self.drag.replace(at) != Some(at) || !self.s.shown {
+                self.wake();
+            }
+            return false;
+        }
+        let at = self.drag.take().unwrap_or(at);
+        self.bring(Some(at));
+        self.out_until = Some(Instant::now() + Duration::from_secs(2));
+        self.wake();
+        !self.new.is_empty()
+    }
+
+    /// Get what was dropped or chosen ready to be pinned.
+    pub fn bring(&mut self, at: Option<usize>) {
+        for (i, p) in drop::take().iter().enumerate() {
+            if let Some(s) = apps::shortcut_for(p) {
+                self.new.push((s, at.map(|a| a + i)));
+            }
+        }
+    }
+
+    pub fn take_new(&mut self) -> Vec<(Shortcut, Option<usize>)> {
+        std::mem::take(&mut self.new)
+    }
+
     // ---------------- clicks ----------------
 
     fn click(&mut self, h: Hit) -> Option<Ask> {
@@ -835,7 +936,7 @@ impl Dock {
             Hit::Search => return Some(Ask::Search),
             Hit::Status => return Some(Ask::Controls),
             Hit::Clock => return Some(Ask::Calendar),
-            Hit::Background => {
+            Hit::Background | Hit::Add => {
                 self.open_list(h, None);
                 return Some(Ask::FocusList);
             }
@@ -859,9 +960,17 @@ impl Dock {
         if self.launching.contains_key(&key) {
             return; // an impatient double click
         }
-        self.launching.insert(key, Instant::now());
-        self.expected.insert(key, Instant::now());
-        self.await_window();
+        let now = Instant::now();
+        if apps::is_document(target) {
+            // Its window belongs to some other program (which may be running already).
+            self.launching.insert(key, now.checked_sub(Duration::from_millis(6500)).unwrap_or(now));
+            self.expect_window();
+            self.document = Some(key);
+        } else {
+            self.launching.insert(key, now);
+            self.expected.insert(key, now);
+            self.await_window();
+        }
         if let Some(g) = &self.genie {
             g.send(genie::Cmd::Warm);
         }
@@ -930,7 +1039,8 @@ impl Dock {
         let tasks: Arc<Mutex<Vec<TaskRow>>> = Arc::default();
         let name = app.as_ref().and_then(|(k, _)| self.app(*k)).map(|a| a.name).unwrap_or_default();
         let app = app.and_then(|(_, w)| self.wins.iter().find(|x| w.contains(&x.hwnd)).map(|x| x.key.clone()));
-        let tasks_tx = app.is_none().then(|| {
+        let adding = from == Hit::Add;
+        let tasks_tx = (app.is_none() && !adding).then(|| {
             let host = self.host.0 as isize;
             let tx = tasks::spawn(tasks.clone(), move || super::host::dock_changed(host), |_| {});
             let _ = tx.send(TaskCmd::Watch(true));
@@ -943,7 +1053,9 @@ impl Dock {
             glass: Glass::new(super::host::SURFACE_CLASS),
             ui: ListUi::default(),
             from,
-            tray: app.is_none().then(wins::tray_programs).flatten(),
+            adding,
+            seen: (0, 12),
+            tray: (app.is_none() && !adding).then(wins::tray_programs).flatten(),
             app,
             name,
             query: String::new(),
@@ -955,7 +1067,19 @@ impl Dock {
             tasks_tx,
             tex: HashMap::new(),
         });
+        if adding {
+            self.load_start();
+            self.fill_list();
+        }
         self.s.request(Instant::now());
+    }
+
+    /// Bring the rows up to date (background apps, or all apps to add).
+    fn fill_list(&mut self) {
+        let Some(l) = self.list.as_mut().filter(|l| l.app.is_none()) else { return };
+        l.rows = if l.adding { add_rows(&l.query, &self.start_data, self.cfg.pins.as_deref().unwrap_or(&[])) } else { background_rows(l, &self.wins) };
+        l.selected = l.selected.min(l.rows.len().saturating_sub(1));
+        l.s.request(Instant::now());
     }
 
     // ---------------- RustTM's Start menu ----------------
@@ -1135,7 +1259,10 @@ impl Dock {
     }
 
     fn open_from_start(&mut self, target: &str) {
-        self.close_start();
+        // At once: fading out it would end up in the picture of what is behind the new window.
+        self.start = None;
+        self.prune = true;
+        self.s.request(Instant::now());
         self.expect_window();
         apps::launch(target, "");
     }
@@ -1213,12 +1340,8 @@ impl Dock {
     /// Fresh process data for the background apps.
     pub fn tasks_changed(&mut self) {
         self.fill_start();
-        if let Some(l) = &mut self.list
-            && l.app.is_none()
-            && l.shown
-        {
-            l.rows = background_rows(l, &self.wins);
-            l.s.request(Instant::now());
+        if self.list.as_ref().is_some_and(|l| l.shown) {
+            self.fill_list();
         }
     }
 
@@ -1228,11 +1351,14 @@ impl Dock {
         let targets: Vec<(u64, String)> = match &l.app {
             // One app's windows all have its icon: the names are what matters.
             Some(_) => Vec::new(),
+            None if l.adding => self.start_data.lock().map(|d| d.apps.iter().map(|a| (track_key("start", &a.target, ""), a.target.clone())).collect()).unwrap_or_default(),
             None => l.tasks.lock().map(|t| t.iter().map(|t| (t.id, t.exe.clone())).collect()).unwrap_or_default(),
         };
         let px = (28.0 * l.s.scale).round() as usize;
         if let Ok(mut c) = icons.lock() {
-            for r in &mut l.rows {
+            // All apps are far too many: only the icons that can be seen.
+            let (from, many) = if l.adding { l.seen } else { (0, usize::MAX) };
+            for r in l.rows.iter_mut().skip(from).take(many) {
                 let target = match &l.app {
                     Some(k) => self.wins.iter().find(|w| w.key == *k).map(|w| w.target.clone()),
                     None => targets.iter().find(|t| t.0 == r.id).map(|t| t.1.clone()),
@@ -1264,15 +1390,20 @@ impl Dock {
             query: &l.query,
             typing: l.typing && l.app.is_none(),
             selected: l.selected,
-            loading: l.tasks_tx.is_some() && l.tasks.lock().is_ok_and(|t| t.is_empty()),
-            foot: l.app.is_none().then_some("Show the Windows taskbar for a moment"),
-            confirm: l.app.is_none(),
+            loading: if l.adding { self.start_data.lock().is_ok_and(|d| !d.ready) } else { l.tasks_tx.is_some() && l.tasks.lock().is_ok_and(|t| t.is_empty()) },
+            hint: if l.adding { "Search apps to add" } else { "Search background apps" },
+            empty: if l.adding { "No apps found" } else { "Nothing is running in the background" },
+            foot: l.app.is_none().then_some(if l.adding { "Choose a file…  (or drag one onto the dock)" } else { "Show the Windows taskbar for a moment" }),
+            confirm: l.app.is_none() && !l.adding,
             blurred: l.glass.is_some(),
             shown: l.shown,
             max_h: (self.screen.bottom - self.screen.top) as f32 / l.s.scale * 0.66,
         };
         let ui = &mut l.ui;
         let Some(out) = l.s.paint(at, |u| dock_ui::list(u, ui, &v)) else { return };
+        if std::mem::replace(&mut l.seen, out.seen) != out.seen && l.adding {
+            l.s.request(next());
+        }
         let k = l.s.scale;
         if let Some(g) = &mut l.glass {
             let r = out.panel.shrink(0.75);
@@ -1298,7 +1429,19 @@ impl Dock {
         let Some(l) = &mut self.list else { return };
         match h {
             ListHit::Box => {}
+            ListHit::Foot if l.adding => {
+                self.close_list();
+                self.ask = Some(Ask::Browse);
+            }
             ListHit::Foot => self.show_taskbar(),
+            // Stays open: several can be added one after the other.
+            ListHit::Open(id) if l.adding => {
+                let app = self.start_data.lock().ok().and_then(|d| d.apps.iter().find(|a| track_key("start", &a.target, "") == id).cloned());
+                if let Some(a) = app {
+                    self.new.push((Shortcut { name: a.name, target: a.target }, None));
+                    self.ask = Some(Ask::Pin);
+                }
+            }
             ListHit::Open(id) => {
                 if l.app.is_some() {
                     let (w, from) = (id as isize, l.from);
@@ -1362,7 +1505,7 @@ impl Dock {
                 }
                 l.query.clear();
                 l.selected = 0;
-                l.rows = background_rows(l, &self.wins);
+                return self.fill_list();
             }
             _ => return,
         }
@@ -1382,8 +1525,7 @@ impl Dock {
             return;
         }
         l.selected = 0;
-        l.rows = background_rows(l, &self.wins);
-        l.s.request(Instant::now());
+        self.fill_list();
     }
 
     pub fn wheel(&mut self, delta: f32) {
@@ -1645,15 +1787,15 @@ unsafe extern "system" fn on_press(_: HWINEVENTHOOK, _: u32, w: HWND, _: i32, _:
 }
 
 /// Windows tells us whenever a window becomes visible. Only listened to while one is expected.
-struct Appears([HWINEVENTHOOK; 2]);
+struct Appears([HWINEVENTHOOK; 3]);
 
 impl Appears {
     fn start(host: HWND) -> Option<Self> {
         PRESS_HOST.store(host.0 as isize, Ordering::Relaxed);
         let hook = |e| unsafe { SetWinEventHook(e, e, None, Some(on_appear), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
         // Store apps are "shown" long before they are uncovered.
-        let h = Self([hook(EVENT_OBJECT_SHOW), hook(EVENT_OBJECT_UNCLOAKED)]);
-        (!h.0[0].is_invalid()).then_some(h)
+        let h = Self([hook(EVENT_OBJECT_CREATE), hook(EVENT_OBJECT_SHOW), hook(EVENT_OBJECT_UNCLOAKED)]);
+        (!h.0[1].is_invalid()).then_some(h)
     }
 }
 
@@ -1716,6 +1858,40 @@ fn type_char(q: &mut String, unit: u16) -> bool {
         },
     }
     true
+}
+
+/// Put something into the dock: where it was dropped, or at the end. What is there already
+/// moves to the new place; chosen again in the list, it is taken off.
+pub fn place(pins: &mut Vec<Shortcut>, s: Shortcut, at: Option<usize>) {
+    let same = |p: &Shortcut| p.target.eq_ignore_ascii_case(&s.target) || (at.is_none() && p.name == s.name);
+    let old = pins.iter().position(same);
+    match (old, at) {
+        (Some(o), None) => {
+            pins.remove(o);
+        }
+        (Some(o), Some(a)) => {
+            let p = pins.remove(o);
+            let a = if a > o { a - 1 } else { a };
+            pins.insert(a.min(pins.len()), p);
+        }
+        (None, _) if pins.len() >= MAX_PINS => {}
+        (None, a) => pins.insert(a.unwrap_or(usize::MAX).min(pins.len()), s),
+    }
+}
+
+/// All apps of this PC, for the plus.
+fn add_rows(query: &str, data: &Mutex<StartData>, pins: &[Shortcut]) -> Vec<Row> {
+    let Ok(d) = data.lock() else { return Vec::new() };
+    let words = index::words(query);
+    let mut v: Vec<(f32, &apps::App)> =
+        d.apps.iter().filter_map(|a| Some((if words.is_empty() { 0.0 } else { index::name_score(&a.name, "", &words)? }, a))).collect();
+    v.sort_by(|a, b| b.0.total_cmp(&a.0));
+    v.into_iter()
+        .map(|(_, a)| {
+            let on = pins.iter().any(|p| p.target.eq_ignore_ascii_case(&a.target) || p.name == a.name);
+            Row { id: track_key("start", &a.target, ""), title: a.name.clone(), sub: if on { "In the dock · click to remove".into() } else { String::new() }, tex: None, can_end: false, current: on }
+        })
+        .collect()
 }
 
 fn pin_key(p: &Shortcut) -> u64 {
@@ -1812,6 +1988,7 @@ fn windows_dir() -> String {
 
 impl Drop for Dock {
     fn drop(&mut self) {
+        self.landings.clear();
         self.keeper = None;
         self.release_room();
         taskbar::restore();
@@ -1834,6 +2011,38 @@ impl Drop for Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropped_things_land_where_they_were_dropped() {
+        let s = |t: &str| Shortcut { name: t.to_uppercase(), target: t.into() };
+        let names = |v: &[Shortcut]| v.iter().map(|p| p.target.clone()).collect::<String>();
+        let mut v = vec![s("a"), s("b"), s("c")];
+        place(&mut v, s("x"), Some(1));
+        assert_eq!(names(&v), "axbc");
+        // There already: moves, also to the right.
+        place(&mut v, s("A"), Some(3));
+        assert_eq!(names(&v), "xbac");
+        place(&mut v, s("c"), Some(0));
+        assert_eq!(names(&v), "cxba");
+        // From the list: at the end, and off again.
+        place(&mut v, s("z"), None);
+        assert_eq!(names(&v), "cxbaz");
+        place(&mut v, s("z"), None);
+        assert_eq!(names(&v), "cxba");
+        place(&mut v, s("y"), Some(99));
+        assert_eq!(names(&v), "cxbay");
+        let mut full: Vec<_> = (0..MAX_PINS).map(|i| s(&format!("p{i}"))).collect();
+        place(&mut full, s("x"), Some(0));
+        assert_eq!(full.len(), MAX_PINS);
+    }
+
+    #[test]
+    fn documents_are_told_from_programs() {
+        assert!(apps::is_document(r"C:\d\notes.txt") && apps::is_document(r"C:\d\folder") && apps::is_document("https://a.com"));
+        assert!(!apps::is_document(r"C:\d\App.EXE") && !apps::is_document("shell:AppsFolder\\x") && !apps::is_document("rusttm:") && !apps::is_document(r"C:\a.lnk"));
+        assert_eq!(apps::shortcut_for("https://www.youtube.com/watch?v=1").unwrap().name, "youtube.com");
+        assert!(apps::shortcut_for(r"C:\does\not\exist.txt").is_none());
+    }
 
     #[test]
     fn close_button_zone() {
