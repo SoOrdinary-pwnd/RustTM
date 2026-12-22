@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustTM: Rust Task Manager for Windows 10 and 11</title>
+<meta name="description" content="RustTM is a free, open source task manager for Windows 10 and 11, written in Rust. It can replace Windows Task Manager and adds a dock, a Start menu, a Dynamic Island and a Gaming Mode.">
+<link rel="canonical" href="https://soordinary-pwnd.github.io/RustTM/">
+<link rel="icon" href="img/icon-48.png" type="image/png">
+<link rel="apple-touch-icon" href="img/icon-180.png">
+<meta name="theme-color" content="#2b0f2c">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="RustTM">
+<meta property="og:title" content="RustTM: Rust Task Manager for Windows">
+<meta property="og:description" content="A free, open source replacement for Windows Task Manager, with a dock, a Start menu, a Dynamic Island and a Gaming Mode.">
+<meta property="og:url" content="https://soordinary-pwnd.github.io/RustTM/">
+<meta property="og:image" content="https://soordinary-pwnd.github.io/RustTM/img/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="RustTM's process list with its Start menu and dock">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "RustTM",
+  "alternateName": "Rust Task Manager for Windows",
+  "description": "A free, open source task manager for Windows 10 and 11, written in Rust.",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Windows 10, Windows 11",
+  "url": "https://soordinary-pwnd.github.io/RustTM/",
+  "downloadUrl": "https://github.com/SoOrdinary-pwnd/RustTM/releases/latest",
+  "image": "https://soordinary-pwnd.github.io/RustTM/img/share.jpg",
+  "license": "https://github.com/SoOrdinary-pwnd/RustTM/blob/main/LICENSE",
+  "author": { "@type": "Person", "name": "SoOrdinary-pwnd", "url": "https://github.com/SoOrdinary-pwnd" },
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+<style>
+:root {
+  --plum: #2b0f2c;
+  --wine: #43182f;
+  --brick: #7b3336;
+  --ember: #ff9b5e;
+  --text: #fbf1ee;
+  --soft: #d9bfc0;
+  --line: rgba(255, 214, 200, .17);
+  --face: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  color: var(--text);
+  background: var(--plum) linear-gradient(168deg, #2b0f2c 0, #43182f 900px, #35132e 2200px, #2b0f2c 100%) no-repeat;
+  font: 400 1.0625rem/1.6 var(--face);
+  padding-bottom: 8rem;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--ember); text-underline-offset: .18em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 3px solid var(--ember); outline-offset: 3px; border-radius: 6px; }
+img { display: block; max-width: 100%; height: auto; }
+.wrap { width: min(1160px, 100% - 3rem); margin-inline: auto; }
+h1, h2, h3 { font-family: var(--display); font-weight: 600; text-wrap: balance; }
+h1 { font-size: clamp(2.5rem, 6.2vw, 4.75rem); line-height: 1.04; letter-spacing: -.028em; margin: 0; max-width: 15ch; }
+h2 { font-size: clamp(1.75rem, 3.4vw, 2.625rem); line-height: 1.12; letter-spacing: -.018em; margin: 0 0 1rem; max-width: 22ch; }
+h3 { font-size: 1.125rem; line-height: 1.35; margin: 0 0 .25rem; }
+p { margin: 0 0 1rem; max-width: 62ch; }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 1rem; top: 1rem; background: var(--plum); padding: .5rem 1rem; z-index: 9; }
+
+/* top */
+.top { padding: 4.5rem 0 3rem; }
+.brand { display: flex; align-items: center; gap: .75rem; font: 600 1.25rem/1 var(--display); margin-bottom: 2.75rem; }
+.lead { font-size: clamp(1.125rem, 1.7vw, 1.375rem); line-height: 1.5; color: var(--soft); margin: 1.5rem 0 2rem; max-width: 52ch; }
+.get { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.75rem; }
+.button {
+  display: inline-block; padding: .85rem 1.5rem; border-radius: 10px;
+  background: var(--ember); color: #2a0e1c; font-weight: 600; text-decoration: none;
+}
+.button:hover { background: #ffb27f; }
+.note { color: var(--soft); font-size: .9375rem; margin: 1rem 0 0; }
+.shot { border-radius: 14px; }
+
+/* sections */
+section { padding: 5.5rem 0 0; scroll-margin-top: 0; }
+.pair { display: grid; gap: 1.5rem 4rem; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); align-items: start; margin-bottom: 2.25rem; }
+.pair > div > :last-child { margin-bottom: 0; }
+ul.plain { list-style: none; margin: 0; padding: 0; }
+ul.plain li { padding: .7rem 0; border-top: 1px solid var(--line); }
+ul.plain li:last-child { border-bottom: 1px solid var(--line); }
+.beside { display: grid; gap: 2rem 4rem; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); align-items: center; }
+.small { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.25rem 4rem; }
+.small p { color: var(--soft); margin: 0; }
+
+table { width: 100%; border-collapse: collapse; margin: 1.5rem 0 1.25rem; }
+caption { text-align: left; color: var(--soft); padding-bottom: .75rem; }
+th, td { text-align: left; vertical-align: top; padding: .8rem 1.25rem .8rem 0; border-top: 1px solid var(--line); }
+tbody tr:last-child > * { border-bottom: 1px solid var(--line); }
+thead th { border-top: 0; color: var(--soft); font-weight: 400; font-size: .9375rem; padding-block: .25rem .5rem; }
+tbody th { font-weight: 600; }
+
+ol.steps { margin: 1.5rem 0 1.5rem; padding-left: 1.4rem; max-width: 62ch; }
+ol.steps li { padding-left: .5rem; margin-bottom: .75rem; }
+ol.steps li::marker { color: var(--ember); font-weight: 600; }
+
+details { border-top: 1px solid var(--line); max-width: 820px; }
+details:last-of-type { border-bottom: 1px solid var(--line); }
+summary { cursor: pointer; padding: 1rem 0; font-weight: 600; }
+summary::marker { color: var(--ember); }
+details p { color: var(--soft); padding-bottom: .5rem; }
+footer { margin-top: 5.5rem; color: var(--soft); font-size: .9375rem; }
+footer a { margin-right: 1.5rem; display: inline-block; }
+footer p { margin-top: 1rem; }
+
+/* the dock: this page's menu */
+.dock {
+  position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); z-index: 5;
+  display: flex; align-items: flex-end; gap: .25rem; padding: .5rem .6rem .45rem;
+  border-radius: 20px; border: 1px solid rgba(255, 226, 210, .22);
+  background: rgba(92, 44, 46, .72); -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: 0 18px 40px rgba(16, 3, 18, .5);
+}
+.dock a {
+  position: relative; width: 4.75rem; padding: .1rem 0 .55rem; display: grid; justify-items: center; gap: .15rem;
+  color: var(--text); font-size: .75rem; line-height: 1.2; text-decoration: none; border-radius: 12px;
+}
+.dock svg, .dock img { width: 34px; height: 34px; transform-origin: 50% 100%; transition: transform .16s ease-out; }
+.dock svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; padding: 4px; }
+.dock a:hover :is(svg, img) { transform: scale(1.42); }
+.dock a:has(+ a:hover) :is(svg, img), .dock a:hover + a :is(svg, img) { transform: scale(1.16); }
+.dock a[aria-current]::after { content: ""; position: absolute; bottom: .12rem; width: 5px; height: 5px; border-radius: 50%; background: var(--ember); }
+.dock hr { align-self: center; width: 1px; height: 2.4rem; margin: 0 .25rem; border: 0; background: rgba(255, 226, 210, .25); }
+
+@media (max-width: 860px) {
+  .top { padding-top: 2.5rem; }
+  .brand { margin-bottom: 2rem; }
+  section { padding-top: 4rem; }
+  .pair, .beside, .small { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 620px) {
+  .wrap { width: calc(100% - 2.25rem); }
+  .dock { width: calc(100% - 1rem); bottom: .5rem; justify-content: space-between; padding-inline: .35rem; gap: 0; }
+  .dock a { width: auto; flex: 1; font-size: .6875rem; }
+  .dock svg, .dock img { width: 30px; height: 30px; }
+  .dock hr, .dock .wide { display: none; }
+  th, td { padding-right: .75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .dock svg, .dock img { transition: none; }
+}
+@media (forced-colors: active) { .dock { background: Canvas; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#processes">Skip to what it does</a>
+
+<main>
+<header class="top wrap" id="top">
+  <div class="brand"><img src="logo.png" width="40" height="40" alt=""> RustTM</div>
+  <h1>A Rust task manager for Windows</h1>
+  <p class="lead">See what your PC is busy with and stop what shouldn’t be running. RustTM is free, open source, and can open in place of Windows Task Manager.</p>
+  <div class="get">
+    <a class="button" href="https://github.com/SoOrdinary-pwnd/RustTM/releases/latest/download/RustTM-Setup.exe">Download RustTM for Windows</a>
+    <a href="https://github.com/SoOrdinary-pwnd/RustTM">Read the source on GitHub</a>
+  </div>
+  <p class="note">For Windows 10 and 11, 64-bit. About 13 MB, no account needed.</p>
+</header>
+
+<div class="wrap">
+  <img class="shot" src="img/desktop.webp" width="1580" height="1050" fetchpriority="high" alt="RustTM’s process list on a desktop, with RustTM’s own Start menu and dock open in front of it">
+  <p class="note">The dock and the Start menu are off until you turn them on.</p>
+</div>
+
+<section id="processes" class="wrap">
+  <div class="pair">
+    <div>
+      <h2>Find the app that slows everything down</h2>
+      <p>Every app shows its processor, memory, disk, graphics and graphics memory use. Sort by any of them and the culprit is at the top.</p>
+    </div>
+    <ul class="plain">
+      <li>End one task or a whole process tree</li>
+      <li>Suspend an app and resume it later</li>
+      <li>Set efficiency mode, priority and processor cores</li>
+      <li>See which app is locking a file, and close it</li>
+      <li>Start, stop and change services and startup apps</li>
+    </ul>
+  </div>
+  <img class="shot" src="img/processes.webp" width="1392" height="942" loading="lazy" alt="The process list with a right-click menu open: end task, suspend, efficiency mode, priority, affinity and open file location">
+</section>
+
+<section id="performance" class="wrap">
+  <div class="pair">
+    <div>
+      <h2>Watch the hardware, now and over the last week</h2>
+      <p>Live charts for every processor core, memory, disk, network adapter and graphics card. On NVIDIA cards you also get temperature, power, clock and fan speed.</p>
+    </div>
+    <div>
+      <p>RustTM keeps seven days of usage history on your PC, together with the apps that used the most. If the fans were loud last night, you can look up why.</p>
+    </div>
+  </div>
+  <img class="shot" src="img/performance.webp" width="1391" height="940" loading="lazy" alt="The Performance page with charts for graphics card use, memory and temperature">
+</section>
+
+<section id="dock" class="wrap">
+  <div class="beside">
+    <div>
+      <h2>A dock and a Start menu, if you want them</h2>
+      <p>The dock takes the place of the taskbar. Drag any app, file, folder or web link onto it, and right-click an app for its open windows.</p>
+      <p>The Start menu shows pinned and recent apps and opens with the Windows key. The Windows taskbar comes back as soon as you turn the dock off.</p>
+    </div>
+    <img class="shot" src="img/dock.webp" width="1030" height="468" loading="lazy" alt="The dock with app icons and a right-click menu for Notepad">
+  </div>
+</section>
+
+<section id="island" class="wrap">
+  <div class="beside">
+    <img class="shot" src="img/dynamic-island.webp" width="1112" height="1004" loading="lazy" alt="Four tabs of the Dynamic Island: home, tasks, calendar and quick controls">
+    <div>
+      <h2>A Dynamic Island for the things you reach for</h2>
+      <p>A small pill at the edge of the screen shows the time, the weather, the song that’s playing and how hard your PC is working. Point at it and it opens.</p>
+      <ul class="plain">
+        <li>Search apps, windows, settings and files with Alt+Space</li>
+        <li>Clipboard history and a calendar with reminders</li>
+        <li>Volume, brightness, Bluetooth and a full Wi&#8209;Fi panel</li>
+        <li>Screenshot, colour picker, timer and temp cleanup</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="wrap" aria-labelledby="more">
+  <h2 id="more">Also in there</h2>
+  <div class="small">
+    <div><h3>Gaming Mode</h3><p>Gives the game priority, calms down background apps and switches the power plan. Everything goes back when the game closes.</p></div>
+    <div><h3>Mini monitor</h3><p>Processor, graphics and memory use in a corner of the screen, on top of borderless games.</p></div>
+    <div><h3>15 themes</h3><p>Gradients, glass, Windows 11 Mica and pure black. The dock, Start menu and island follow along.</p></div>
+    <div><h3>One search</h3><p>Ctrl+K finds any page, setting, process, service or startup app and takes you to it.</p></div>
+  </div>
+</section>
+
+<section class="wrap" id="privacy">
+  <h2>What leaves your PC</h2>
+  <p>RustTM collects nothing about you: no telemetry, no account, no ads. These are its only requests to the internet, and you can turn all of them off.</p>
+  <table>
+    <thead><tr><th scope="col">What</th><th scope="col">Where to</th><th scope="col">When</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Lyrics</th><td>lrclib.net</td><td>A song plays and lyrics are on</td></tr>
+      <tr><th scope="row">Weather</th><td>open-meteo.com</td><td>Weather is on</td></tr>
+      <tr><th scope="row">Your rough location</th><td>ipapi.co, ipwho.is</td><td>Weather is on and you haven’t typed a city</td></tr>
+      <tr><th scope="row">Updates</th><td>github.com</td><td>You turned on automatic updates, or press “Check now”</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap" id="install">
+  <h2>Install RustTM</h2>
+  <ol class="steps">
+    <li><a href="https://github.com/SoOrdinary-pwnd/RustTM/releases/latest/download/RustTM-Setup.exe">Download RustTM-Setup.exe</a> and open it.</li>
+    <li>If Windows says it protected your PC, choose <b>More info</b>, then <b>Run anyway</b>. The installer doesn’t have a paid signing certificate, so Windows doesn’t know who made it.</li>
+    <li>Pick what you want and press <b>Install</b>. Windows asks for permission once for the parts that need it.</li>
+  </ol>
+  <p>Prefer to build it yourself? <a href="https://github.com/SoOrdinary-pwnd/RustTM#build-from-source">The steps are in the README</a>.</p>
+</section>
+
+<section class="wrap" aria-labelledby="questions">
+  <h2 id="questions">Questions</h2>
+  <details><summary>Can it replace Windows Task Manager?</summary><p>Yes. Turn it on in the installer or in Settings, and Ctrl+Shift+Esc opens RustTM. It’s off at first, and switching it off brings the original back.</p></details>
+  <details><summary>Is it really free?</summary><p>Yes. RustTM is open source under the MIT licence.</p></details>
+  <details><summary>Do I have to use the dock and the island?</summary><p>No. RustTM works as a plain task manager. The dock and Start menu are off until you turn them on, and you can switch the island off in the installer.</p></details>
+  <details><summary>How do I remove it?</summary><p>In RustTM, open Settings, then System, then “Delete everything…”. You can also uninstall it from Windows’ list of apps. Both put the Windows taskbar and Task Manager back.</p></details>
+  <details><summary>Where do I report a problem?</summary><p>Open an <a href="https://github.com/SoOrdinary-pwnd/RustTM/issues">issue on GitHub</a>. For security problems, follow the <a href="https://github.com/SoOrdinary-pwnd/RustTM/security/policy">security policy</a> so it stays private until it’s fixed.</p></details>
+</section>
+</main>
+
+<footer class="wrap">
+  <a href="https://github.com/SoOrdinary-pwnd/RustTM">GitHub</a>
+  <a href="https://github.com/SoOrdinary-pwnd/RustTM/releases">All releases</a>
+  <a href="https://github.com/SoOrdinary-pwnd/RustTM/blob/main/LICENSE">MIT licence</a>
+  <p>RustTM is an independent project and isn’t affiliated with Microsoft. This page uses no cookies and no tracking scripts.</p>
+</footer>
+
+<nav class="dock" aria-label="Sections">
+  <a href="#top"><img src="img/icon-180.png" width="34" height="34" alt="">Top</a>
+  <a href="#processes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h3M4 12h3M4 18h3M11 6h9M11 12h6M11 18h8"/></svg>Processes</a>
+  <a class="wide" href="#performance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg>Hardware</a>
+  <a href="#dock"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 16.5h10"/></svg>Dock</a>
+  <a href="#island"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9.5 8h5"/></svg>Island</a>
+  <a class="wide" href="#privacy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z"/></svg>Privacy</a>
+  <hr aria-hidden="true">
+  <a href="#install"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 11L12 15.5 16.5 11M5 20h14"/></svg>Install</a>
+</nav>
+
+<script>
+// A dot under the part you are reading, like the one under an open app.
+(function () {
+  if (!("IntersectionObserver" in window)) return;
+  var links = {};
+  document.querySelectorAll(".dock a").forEach(function (a) { links[a.hash.slice(1)] = a; });
+  var seen = new IntersectionObserver(function (list) {
+    list.forEach(function (e) {
+      if (!e.isIntersecting) return;
+      Object.keys(links).forEach(function (k) { links[k].removeAttribute("aria-current"); });
+      links[e.target.id].setAttribute("aria-current", "true");
+    });
+  }, { rootMargin: "-35% 0px -60% 0px" });
+  Object.keys(links).forEach(function (k) { var t = document.getElementById(k); if (t) seen.observe(t); });
+})();
+</script>
+</body>
+</html>

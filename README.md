@@ -2,15 +2,16 @@
   <img src="docs/logo.png" width="112" alt="RustTM logo">
 </p>
 
-<h1 align="center">RustTM</h1>
+<h1 align="center">RustTM: Rust Task Manager for Windows</h1>
 
 <p align="center">
-  <b>A fast task manager for Windows 10 and 11, with a glass dock, its own Start menu and a Dynamic Island.</b><br>
+  <b>A fast Task Manager replacement for Windows 10 and 11, with a glass dock, its own Start menu and a Dynamic Island.</b><br>
   Written entirely in Rust. One installer, no telemetry, no account, no ads.
 </p>
 
 <p align="center">
   <a href="https://github.com/SoOrdinary-pwnd/RustTM/releases/latest"><b>⬇ Download RustTM-Setup.exe</b></a>
+  &nbsp;·&nbsp; <a href="https://soordinary-pwnd.github.io/RustTM/">Website</a>
   &nbsp;·&nbsp; <a href="#features">Features</a>
   &nbsp;·&nbsp; <a href="#install">Install</a>
   &nbsp;·&nbsp; <a href="#privacy">Privacy</a>
