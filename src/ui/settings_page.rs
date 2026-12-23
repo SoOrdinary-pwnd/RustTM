@@ -134,7 +134,7 @@ const CARDS: &[(Tab, &str, &[&str])] = &[
     (Tab::Island, "App shortcuts", &[]),
     (Tab::Dock, "Dock", &["Use the dock instead of the taskbar", "Hide the dock automatically", "Icon size"]),
     (Tab::Dock, "Apps & buttons", &["Show in the dock", "Pinned apps"]),
-    (Tab::Dock, "Start menu", &["RustTM's Start menu", "The Windows key opens it"]),
+    (Tab::Dock, "Start menu", &["RustTM's Start menu", "The Windows key opens it", "In full-screen games too"]),
     (Tab::Dock, "Dock animations", &["Magnify icons", "Genie animation"]),
     (Tab::Mini, "Mini monitor", &["Show the mini monitor"]),
     (

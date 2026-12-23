@@ -31,7 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DispatchMessageW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE,
+    DestroyIcon, DispatchMessageW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SW_RESTORE, ShowWindowAsync, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE,
     WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_SYSCHAR, WM_SYSCOMMAND, SC_KEYMENU, HICON, HTCLIENT, IDC_ARROW, IDC_HAND,
     IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW, LoadImageW, MA_NOACTIVATE, 
     MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
@@ -2083,11 +2083,20 @@ pub fn take_focus(hwnd: HWND) -> bool {
 /// The keyboard returns to the window that had it before [`take_focus`].
 pub fn give_focus_back() {
     if let Some(prev) = with_app(|a| std::mem::take(&mut a.prev_focus)) {
-        unsafe {
-            if IsWindow(Some(prev)).as_bool() {
-                let _ = SetForegroundWindow(prev);
-            }
+        return_to(prev);
+    }
+}
+
+fn return_to(prev: HWND) {
+    unsafe {
+        if !IsWindow(Some(prev)).as_bool() {
+            return;
         }
+        // Some full-screen games minimise themselves when they lose the keyboard.
+        if IsIconic(prev).as_bool() {
+            let _ = ShowWindowAsync(prev, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(prev);
     }
 }
 
@@ -2275,6 +2284,7 @@ fn dock_menu(hit: Option<Hit>) {
             config::RUSTTM_TARGET => Icon::RustTm,
             config::CLAUDE_TARGET => Icon::Claude,
             t if apps::is_url(t) => Icon::Web,
+            t if super::wins::is_uac(t) => Icon::Shield,
             _ => Icon::Generic,
         };
         let sub = match n {
@@ -2285,31 +2295,36 @@ fn dock_menu(hit: Option<Hit>) {
         };
         menu.head = Some(Head { icon, title: i.name.clone(), sub });
         picture = with_app(|a| a.dock.as_ref().and_then(|d| d.picture(&i.target, &a.icons))).flatten();
-        // A single window that only says the app's name again adds nothing.
-        let plain = matches!(i.windows.as_slice(), [(_, t)] if *t == i.name);
-        for (n, (_, t)) in i.windows.iter().take(if plain { 0 } else { 10 }).enumerate() {
-            menu.item(ID_WINDOW + n, G::Window, &short(t));
-        }
-        if !i.windows.is_empty() {
-            menu.rule();
-        }
-        menu.item(ID_NEW, G::Plus, if i.windows.is_empty() { "Open" } else { "Open a new window" });
-        if file_of(&i.target).is_some() {
-            menu.item(ID_FOLDER, G::Folder, "Open file location");
-        }
-        menu.rule();
-        menu.item(ID_PIN, G::Pin, if i.pin.is_some() { "Remove from the dock" } else { "Keep in the dock" });
-        if let Some(n) = i.pin {
-            if n > 0 {
-                menu.item(ID_LEFT, G::Left, "Move left");
+        if super::wins::is_uac(&i.target) {
+            // Not an app: all that can be done is to answer.
+            menu.item(ID_WINDOW, G::Window, "Show the permission prompt");
+        } else {
+            // A single window that only says the app's name again adds nothing.
+            let plain = matches!(i.windows.as_slice(), [(_, t)] if *t == i.name);
+            for (n, (_, t)) in i.windows.iter().take(if plain { 0 } else { 10 }).enumerate() {
+                menu.item(ID_WINDOW + n, G::Window, &short(t));
             }
-            if n + 1 < i.pins {
-                menu.item(ID_RIGHT, G::Right, "Move right");
+            if !i.windows.is_empty() {
+                menu.rule();
             }
-        }
-        if !i.windows.is_empty() {
+            menu.item(ID_NEW, G::Plus, if i.windows.is_empty() { "Open" } else { "Open a new window" });
+            if file_of(&i.target).is_some() {
+                menu.item(ID_FOLDER, G::Folder, "Open file location");
+            }
             menu.rule();
-            menu.danger(ID_CLOSE, G::Close, if i.windows.len() > 1 { "Close all windows" } else { "Close window" });
+            menu.item(ID_PIN, G::Pin, if i.pin.is_some() { "Remove from the dock" } else { "Keep in the dock" });
+            if let Some(n) = i.pin {
+                if n > 0 {
+                    menu.item(ID_LEFT, G::Left, "Move left");
+                }
+                if n + 1 < i.pins {
+                    menu.item(ID_RIGHT, G::Right, "Move right");
+                }
+            }
+            if !i.windows.is_empty() {
+                menu.rule();
+                menu.danger(ID_CLOSE, G::Close, if i.windows.len() > 1 { "Close all windows" } else { "Close window" });
+            }
         }
     } else {
         if hit == Some(Hit::Start) {
@@ -2691,11 +2706,7 @@ unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
                 (msg == WM_KEYDOWN && wp.0 == 0x1B && closed).then(|| std::mem::take(&mut a.prev_focus))
             });
             if let Some(Some(prev)) = closed {
-                unsafe {
-                    if IsWindow(Some(prev)).as_bool() {
-                        let _ = SetForegroundWindow(prev);
-                    }
-                }
+                return_to(prev);
             }
             return LRESULT(0);
         }

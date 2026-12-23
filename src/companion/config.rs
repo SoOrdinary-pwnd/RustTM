@@ -85,6 +85,8 @@ pub struct DockCfg {
     pub own_start: bool,
     /// The Windows key opens it.
     pub win_key: bool,
+    /// …also over full-screen games and videos.
+    pub win_key_full: bool,
     /// Apps pinned in it; `None` = not set up yet.
     pub start_pins: Option<Vec<Shortcut>>,
     /// RustTM was given its place in the dock (once: it can be unpinned like any other app).
@@ -115,6 +117,7 @@ impl Default for DockCfg {
             auto_hide: false,
             own_start: true,
             win_key: true,
+            win_key_full: true,
             start_pins: None,
             rusttm_added: false,
             pins: None,
@@ -306,6 +309,17 @@ pub fn start_with_windows() -> bool {
         .open_subkey(RUN_KEY)
         .and_then(|k| k.get_value::<String, _>(RUN_VALUE))
         .is_ok()
+}
+
+/// Turned off on the Startup apps page (RustTM's, or Task Manager's)? Windows keeps that apart
+/// from the entry itself: an odd first byte means off.
+pub fn startup_disabled() -> bool {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run")
+        .and_then(|k| k.get_raw_value(RUN_VALUE))
+        .is_ok_and(|v| v.bytes.first().is_some_and(|b| b % 2 == 1))
 }
 
 pub fn set_start_with_windows(on: bool) -> bool {

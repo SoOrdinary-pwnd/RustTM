@@ -57,6 +57,8 @@ const ADMIN_TASKMGR_OFF_FAILED: i32 = 8;
 const ADMIN_TASK_FAILED: i32 = 16;
 const ADMIN_TASK_OFF_FAILED: i32 = 32;
 const ADMIN_NOT_ELEVATED: i32 = 64;
+const ADMIN_SIGN_IN_FAILED: i32 = 128;
+const ADMIN_SIGN_IN_OFF_FAILED: i32 = 256;
 
 /// Called first thing in `main`. Returns the exit code if this launch was one of the jobs above.
 pub fn run_cli() -> Option<i32> {
@@ -214,6 +216,16 @@ fn setup_admin(jobs: &str) -> i32 {
                     code |= ADMIN_TASK_OFF_FAILED;
                 }
             }
+            "sign-in-task" => {
+                if crate::sys::signin_task::create().is_err() {
+                    code |= ADMIN_SIGN_IN_FAILED;
+                }
+            }
+            "sign-in-task-off" => {
+                if crate::sys::signin_task::delete().is_err() {
+                    code |= ADMIN_SIGN_IN_OFF_FAILED;
+                }
+            }
             "taskmgr-off" => {
                 let st = taskmgr_hook::status();
                 if (matches!(st.hook, Hook::Ours(_)) || st.installed)
@@ -352,6 +364,9 @@ fn uninstall(o: &Uninstall) -> i32 {
     if crate::sys::admin_task::exists() {
         admin_jobs.push("admin-task-off");
     }
+    if crate::sys::signin_task::exists() {
+        admin_jobs.push("sign-in-task-off");
+    }
     if !admin_jobs.is_empty() {
         let args = format!("{SETUP_ADMIN_FLAG} {}", admin_jobs.join(","));
         let r = if crate::sys::winutil::is_admin() {
@@ -367,6 +382,9 @@ fn uninstall(o: &Uninstall) -> i32 {
                 }
                 if code & ADMIN_UNTRUST_FAILED != 0 {
                     problems.push("Couldn't remove RustTM's certificate from Trusted People.".into());
+                }
+                if code & ADMIN_SIGN_IN_OFF_FAILED != 0 {
+                    problems.push("Couldn't remove the “RustTM (Sign-in)” task. Delete it in Task Scheduler → RustTM.".into());
                 }
                 if code & ADMIN_TASK_OFF_FAILED != 0 {
                     problems.push(

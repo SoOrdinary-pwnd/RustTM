@@ -6,7 +6,7 @@ members = [".", "installer", "shellext", "packaging"]
 default-members = ["."]
 
 [workspace.package]
-version = "0.6.2"
+version = "0.6.6"
 edition = "2024"
 license = "MIT"
 
@@ -88,6 +88,7 @@ features = [
     "Storage_Streams",
     "Win32_System_Shutdown",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Kernel",
     "Win32_Media",
     "Win32_UI_HiDpi",

@@ -46,6 +46,9 @@ $needCert = [bool](Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object
 $adminTask = '\RustTM\RustTM (Administrator)'
 schtasks.exe /query /tn $adminTask *> $null
 $needTask = ($LASTEXITCODE -eq 0)
+$signInTask = '\RustTM\RustTM (Sign-in)'
+schtasks.exe /query /tn $signInTask *> $null
+if ($LASTEXITCODE -eq 0) { $needTask = $true }
 if ($needIfeo -or $needPf -or $needCert -or $needTask) {
   $admin = @"
 `$ErrorActionPreference='SilentlyContinue'
@@ -53,6 +56,7 @@ if ('$needIfeo' -eq 'True') { Remove-ItemProperty '$ifeo' -Name Debugger; if (-n
 Remove-Item "`$env:ProgramFiles\RustTM" -Recurse -Force
 Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object { `$_.Subject -eq 'CN=RustTM' } | Remove-Item
 schtasks.exe /delete /tn '$adminTask' /f
+schtasks.exe /delete /tn '$signInTask' /f
 schtasks.exe /delete /tn '\RustTM' /f
 "@
   Write-Host "  An administrator prompt will appear for: $(@(if($needIfeo){'Task Manager redirect'}; if($needPf){'C:\Program Files\RustTM'}; if($needCert){'RustTM certificate'}; if($needTask){'RustTM (Administrator) task'}) -join ', ')"

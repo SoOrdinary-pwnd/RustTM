@@ -1,4 +1,5 @@
 pub mod admin_task;
+pub mod signin_task;
 pub mod dns;
 pub mod fileinfo;
 pub mod exeinfo;

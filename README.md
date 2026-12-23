@@ -64,7 +64,7 @@
 ### Start menu
 
 - Pinned and recent apps, all apps, search, your Windows name and picture, and the power buttons
-- **The Windows key opens it.** Win+D, Win+E and all the other combinations work as always, and full-screen games keep Windows' own behaviour. One switch turns this off.
+- **The Windows key opens it.** Win+D, Win+E and all the other combinations work as always, and it opens over full-screen games too. Both can be turned off.
 
 ### Dynamic Island
 
@@ -131,7 +131,7 @@ In RustTM: **Settings → System → Reset & delete → Delete everything…**. 
 
 Or in Windows: **Settings → Apps → Installed apps → RustTM → Uninstall** (or run the installer again and choose **Uninstall…**).
 
-It removes the app, shortcuts, menu entries, startup entries, the administrator task, the Task Manager replacement and, if you choose, your settings.
+It removes the app, shortcuts, menu entries, startup entries, the administrator and sign-in tasks, the Task Manager replacement and, if you choose, your settings.
 
 ## Privacy
 

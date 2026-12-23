@@ -3,7 +3,7 @@
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, TextureId, Vec2, pos2, vec2};
 
-use super::anim::Spring;
+use super::anim::{Spring, lerp, smoothstep};
 use super::glyphs::{self, G};
 use super::icons;
 use super::island::PowerAction;
@@ -81,6 +81,8 @@ pub struct StartUi {
     power: bool,
     power_a: Spring,
     armed: Option<(PowerAction, f64)>,
+    /// How much each power button asks "Sure?".
+    asks: [Spring; 4],
     press: Option<Hit>,
     last_selected: usize,
     last_query: usize,
@@ -365,14 +367,25 @@ pub fn ui(ui: &mut egui::Ui, st: &mut StartUi, v: &View) -> Out {
     if pa > 0.01 {
         let old = cx.p.clone();
         cx.p.set_opacity(opacity * pa.clamp(0.0, 1.0));
-        for (a, name) in list.iter().rev() {
-            let armed = st.armed.is_some_and(|x| x.0 == *a);
-            let g = line(&cx.p, if armed { "Sure?" } else { name }, semibold(12.5), if armed { Color32::WHITE } else { fg() });
-            let w = g.size().x + 24.0;
+        for (i, (a, name)) in list.iter().enumerate().rev() {
+            let ask = &mut st.asks[i];
+            ask.target = f32::from(u8::from(st.armed.is_some_and(|x| x.0 == *a)));
+            moving |= ask.update(dt, 0.32, 0.90, 0.004);
+            let ask = ask.value;
+            let g = line(&cx.p, name, semibold(12.5), fg());
+            let sure = line(&cx.p, "Sure?", semibold(12.5), Color32::WHITE);
+            let w = lerp(g.size().x, sure.size().x, ask) + 24.0;
             let b = Rect::from_min_size(pos2(px - w + (1.0 - pa) * 16.0, my - 16.0), vec2(w, 32.0));
             let on = st.power && cx.over(Hit::Do(*a), b);
-            cx.fill(b, 11.0, if armed { RED } else { ink(if on { 0.18 } else { 0.10 }) });
-            cx.p.galley(b.center() - g.size() / 2.0, g, fg());
+            cx.fill(b, 11.0, ink(if on { 0.18 } else { 0.10 }));
+            if ask > 0.0 {
+                cx.fill(b, 11.0, RED.gamma_multiply(ask.min(1.0)));
+            }
+            for (g, a) in [(g, 1.0 - smoothstep(0.0, 0.55, ask)), (sure, smoothstep(0.4, 1.0, ask))] {
+                let mut p = cx.p.with_clip_rect(b.intersect(cx.p.clip_rect()));
+                p.multiply_opacity(a);
+                p.galley(b.center() - g.size() / 2.0, g, fg());
+            }
             px -= w + 6.0;
         }
         cx.p = old;

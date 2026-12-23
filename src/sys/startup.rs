@@ -340,7 +340,8 @@ pub fn logon_tasks() -> Vec<StartupItem> {
     for chunk in text.split("<!-- ").skip(1) {
         let Some((path, body)) = chunk.split_once(" -->") else { continue };
         let path = path.trim().to_string();
-        if path.is_empty() || path.to_ascii_lowercase().starts_with(r"\microsoft\") {
+        // RustTM's own task does what its "RustTM Background" entry says: one switch is enough.
+        if path.is_empty() || path.to_ascii_lowercase().starts_with(r"\microsoft\") || path == super::signin_task::TASK_NAME {
             continue;
         }
         let body = body.split("</Task>").next().unwrap_or(body);

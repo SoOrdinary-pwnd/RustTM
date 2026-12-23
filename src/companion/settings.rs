@@ -194,7 +194,7 @@ fn startup(ui: &mut Ui, c: &mut Cached, running: bool) {
             ui,
             "Start the island and dock with Windows",
             "Dynamic Island, dock, mini monitor and tray icon, when you sign in.",
-            "Adds \"RustTM Background\" to your sign-in apps (HKCU Run), so what you turned on is there right after you sign in, without the RustTM window. You can also turn it off on the Startup apps page.",
+            "Adds \"RustTM Background\" to your sign-in apps (HKCU Run), so what you turned on is there when you sign in, without the RustTM window. RustTM Setup also adds a task that does this sooner than Windows gets to those apps; it follows this switch. You can also turn it off on the Startup apps page.",
             &mut st,
         ) && config::set_start_with_windows(st)
         {
@@ -541,7 +541,11 @@ fn dock(ui: &mut Ui, d: &mut config::DockCfg) {
             check(ui, "RustTM's Start menu", "Pinned and recent apps, search, your account and power.", "Opens from the dock's Start button. Windows' own Start menu stays one right-click on the button away. Recent apps come from the list Windows keeps; nothing leaves this PC.", &mut d.own_start);
             ui.add_enabled_ui(d.own_start, |ui| {
                 sep(ui);
-                check(ui, "The Windows key opens it", "Win with another key works as always.", "Only a tap of the Windows key on its own is taken over. In full-screen games and videos it stays Windows' own.", &mut d.win_key);
+                check(ui, "The Windows key opens it", "Win with another key works as always.", "Only a tap of the Windows key on its own is taken over.", &mut d.win_key);
+                ui.add_enabled_ui(d.win_key, |ui| {
+                    sep(ui);
+                    check(ui, "In full-screen games too", "Also over full-screen videos.", "Press the Windows key again, or Esc, to go back to the game. Turn this off to get Windows' own Start menu while something covers the whole screen.", &mut d.win_key_full);
+                });
             });
         });
     });

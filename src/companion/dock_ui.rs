@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Galley, Painter, Pos2, Rect, Shape, Stroke, TextureId, Vec2, pos2, vec2};
 
-use super::anim::{Spring, lerp, smoothstep};
+use super::anim::{Leaving, Spring, lerp, smoothstep};
 use super::glyphs::{self, G};
 use super::icons;
 use super::look::*;
@@ -41,6 +41,8 @@ pub enum Icon {
     RustTm,
     Claude,
     Web,
+    /// Windows asks for administrator permission.
+    Shield,
     Generic,
 }
 
@@ -674,6 +676,7 @@ pub fn app_icon(p: &Painter, r: Rect, icon: Icon, big: bool) {
             match icon {
                 Icon::Claude => icons::claude_logo(p, c, r.width() * 0.30, icons::CLAUDE),
                 Icon::Web => icons::globe(p, c, r.width() * 0.5, fg()),
+                Icon::Shield => icons::shield(p, c, r.width() * 0.66),
                 _ => icons::app(p, c, r.width() * 0.5, fg()),
             }
         }
@@ -787,6 +790,9 @@ pub struct ListUi {
     scroll: Spring,
     press: Option<ListHit>,
     armed: Option<(u64, f64)>,
+    /// Each row's button: how much it is there, and how much it asks "End?".
+    ends: std::collections::HashMap<u64, (Spring, Spring)>,
+    leaving: Leaving,
     last_selected: usize,
     last: Option<f64>,
     was_moving: bool,
@@ -906,7 +912,20 @@ pub fn list(ui: &mut egui::Ui, st: &mut ListUi, v: &ListView) -> ListOut {
         let left = at + 3.01 - now;
         out.wake = Some(out.wake.map_or(left, |w| w.min(left)));
     }
-    let rp = p.with_clip_rect(area.intersect(p.clip_rect()));
+    let list = p.with_clip_rect(area.intersect(p.clip_rect()));
+    moving |= st.leaving.update(now, dt, v.rows.iter().map(|r| (r.id, r.title.as_str())));
+    if let Some(s) = st.leaving.wake(now) {
+        out.wake = Some(out.wake.map_or(s, |w| w.min(s)));
+    }
+    st.ends.retain(|id, _| v.rows.iter().any(|r| r.id == *id));
+    if let Some((k, title, left)) = st.leaving.ghost() {
+        let mut gp = list.clone();
+        gp.multiply_opacity(0.45 * left);
+        let g = line_max(&gp, title, regular(13.5), fg(), area.width() - 60.0);
+        let y = area.min.y + (k as f32 + 0.5 * left) * ROW - st.scroll.value;
+        gp.galley(pos2(area.min.x + 48.0 + (1.0 - left) * 40.0, y - g.size().y / 2.0), g, fg());
+    }
+    let rp = &list;
     if v.rows.is_empty() {
         let t = if v.loading {
             "Looking…"
@@ -921,29 +940,55 @@ pub fn list(ui: &mut egui::Ui, st: &mut ListUi, v: &ListView) -> ListOut {
     let many = (area.height() / ROW).ceil() as usize + 1;
     out.seen = (first, many);
     for (i, row) in v.rows.iter().enumerate().skip(first).take(many) {
-        let r = Rect::from_min_size(pos2(area.min.x, area.min.y + i as f32 * ROW - st.scroll.value), vec2(area.width(), ROW));
+        let y = area.min.y + (i as f32 + st.leaving.below(i)) * ROW - st.scroll.value;
+        let r = Rect::from_min_size(pos2(area.min.x, y), vec2(area.width(), ROW));
+        let mut rp = list.clone();
+        rp.multiply_opacity(st.leaving.opacity(row.id));
         let hov = pointer.is_some_and(|q| r.contains(q) && area.contains(q));
         let armed = st.armed.is_some_and(|a| a.0 == row.id);
         let sel = v.heading.is_none() && v.typing && i == v.selected && !v.query.is_empty();
         let mut end_w = 0.0;
-        if row.can_end && (hov || armed) {
-            end_w = if armed { 50.0 } else { 30.0 };
+        let live = row.can_end && (hov || armed) && !st.leaving.ending(row.id);
+        let (there, asks) = if live || st.ends.contains_key(&row.id) {
+            let (a, b) = st.ends.entry(row.id).or_default();
+            a.target = f32::from(u8::from(live));
+            b.target = f32::from(u8::from(armed));
+            moving |= a.update(dt, 0.20, 1.0, 0.01);
+            moving |= b.update(dt, 0.32, 0.86, 0.004);
+            (a.value.clamp(0.0, 1.0), b.value)
+        } else {
+            (0.0, 0.0)
+        };
+        if there == 0.0 && !live {
+            st.ends.remove(&row.id);
+        }
+        if live || there > 0.0 {
+            end_w = lerp(30.0, 50.0, asks);
             let b = Rect::from_center_size(pos2(r.max.x - 7.0 - end_w / 2.0, r.center().y), vec2(end_w, 28.0));
-            let on = pointer.is_some_and(|q| b.contains(q));
+            let on = live && pointer.is_some_and(|q| b.contains(q));
             if on {
                 hover = Some(ListHit::End(row.id));
             } else if hov {
                 hover = Some(ListHit::Open(row.id));
             }
             draw_row_bg(&rp, r, hov, sel);
-            let c = if armed { RED } else { ink(if on { 0.20 } else { 0.10 }) };
-            shapes::squircle_fill(&rp, b, 9.0, Fill::Color(c));
-            if armed {
-                rp.text(b.center(), Align2::CENTER_CENTER, "End?", semibold(12.5), Color32::WHITE);
-            } else {
-                glyphs::draw(&rp, b.center(), 13.0, fg(), G::Close);
+            // The X turns away while the button grows, reddens and asks.
+            let layer = |a: f32| {
+                let mut q = rp.clone();
+                q.multiply_opacity(a.clamp(0.0, 1.0) * there);
+                q
+            };
+            shapes::squircle_fill(&layer(1.0 - asks), b, 9.0, Fill::Color(ink(if on { 0.20 } else { 0.10 })));
+            shapes::squircle_fill(&layer(asks), b, 9.0, Fill::Color(RED));
+            let x = 1.0 - smoothstep(0.0, 0.5, asks);
+            if x > 0.004 {
+                super::icons::close_turned(&layer(x), b.center(), 9.5 * lerp(0.5, 1.0, x), fg(), asks * 1.6);
             }
-            end_w += 8.0;
+            let q = smoothstep(0.4, 1.0, asks);
+            if q > 0.004 {
+                layer(q).with_clip_rect(b.intersect(rp.clip_rect())).text(b.center(), Align2::CENTER_CENTER, "End?", semibold(12.5), Color32::WHITE);
+            }
+            end_w = (end_w + 8.0) * there;
         } else {
             if hov {
                 hover = Some(ListHit::Open(row.id));
@@ -1004,6 +1049,10 @@ pub fn list(ui: &mut egui::Ui, st: &mut ListUi, v: &ListView) -> ListOut {
                 }
                 h => {
                     st.armed = None;
+                    if let ListHit::End(id) = h {
+                        st.leaving.ask(id, now);
+                        moving = true;
+                    }
                     out.click = Some(h);
                 }
             }

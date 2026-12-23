@@ -40,6 +40,9 @@ fn main() -> eframe::Result {
     }
     // Background companion: tray icon, Dynamic Island, mini monitor (separate light process).
     if std::env::args().any(|a| a == "--background") {
+        if std::env::args().any(|a| a == sys::signin_task::FLAG) && !companion::at_sign_in() {
+            return Ok(());
+        }
         companion::run();
         return Ok(());
     }

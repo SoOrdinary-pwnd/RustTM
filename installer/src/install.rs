@@ -237,6 +237,10 @@ pub fn run(opts: Options, existing: Existing, hwnd: isize, tx: Sender<Progress>)
     // An open window that runs as administrator (from Program Files) would go on showing the
     // old version.
     if !admin_jobs.is_empty() {
+        // Only makes the island and dock appear sooner: not worth a permission prompt of its own.
+        if opts.companion {
+            admin_jobs.push("sign-in-task");
+        }
         admin_jobs.insert(0, "close-app");
     }
     let mut admin_ok = false;
@@ -247,6 +251,9 @@ pub fn run(opts: Options, existing: Existing, hwnd: isize, tx: Sender<Progress>)
                 admin_ok = opts.always_admin && code & 16 == 0;
                 if opts.always_admin && !admin_ok {
                     warn("Couldn't set RustTM to always open as administrator. Try again in RustTM → Settings.".into());
+                }
+                if code & 128 != 0 {
+                    warn("Couldn't add the sign-in task, so the island and dock appear a little later after you sign in.".into());
                 }
                 if code & 32 != 0 {
                     warn("Couldn't remove the “RustTM (Administrator)” task. Delete it in Task Scheduler → RustTM.".into());

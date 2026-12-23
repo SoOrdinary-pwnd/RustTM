@@ -125,6 +125,17 @@ pub fn restart(p: &Painter, c: Pos2, s: f32, col: Color32) {
     p.add(Shape::convex_polygon(pts, col, Stroke::NONE));
 }
 
+/// Shield with a keyhole (Windows asks for administrator permission).
+pub fn shield(p: &Painter, c: Pos2, s: f32) {
+    let half = [(0.0, -0.5), (0.40, -0.36), (0.40, 0.0), (0.36, 0.14), (0.28, 0.27), (0.16, 0.40), (0.0, 0.5)];
+    let left = half[1..half.len() - 1].iter().rev().map(|(x, y)| (-x, *y));
+    let pts = half.iter().copied().chain(left).map(|(x, y)| c + vec2(x, y) * s).collect();
+    p.add(Shape::convex_polygon(pts, Color32::from_rgb(10, 132, 255), Stroke::NONE));
+    p.circle_filled(c - vec2(0.0, s * 0.09), s * 0.105, Color32::WHITE);
+    let k = [(-0.045, -0.06), (0.045, -0.06), (0.075, 0.19), (-0.075, 0.19)];
+    p.add(Shape::convex_polygon(k.iter().map(|(x, y)| c + vec2(*x, *y) * s).collect(), Color32::WHITE, Stroke::NONE));
+}
+
 /// Globe (web links).
 pub fn globe(p: &Painter, c: Pos2, s: f32, col: Color32) {
     let r = s * 0.42;
@@ -151,10 +162,15 @@ pub fn app(p: &Painter, c: Pos2, s: f32, col: Color32) {
 }
 
 pub fn close(p: &Painter, c: Pos2, s: f32, col: Color32) {
-    let d = s * 0.5;
+    close_turned(p, c, s, col, 0.0);
+}
+
+/// The same, turned by `a` radians.
+pub fn close_turned(p: &Painter, c: Pos2, s: f32, col: Color32, a: f32) {
     let st = Stroke::new((s * 0.14).max(1.2), col);
-    p.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], st);
-    p.line_segment([pos2(c.x - d, c.y + d), pos2(c.x + d, c.y - d)], st);
+    let (x, y) = (s * 0.5 * (a.cos() - a.sin()), s * 0.5 * (a.cos() + a.sin()));
+    p.line_segment([pos2(c.x - x, c.y - y), pos2(c.x + x, c.y + y)], st);
+    p.line_segment([pos2(c.x - y, c.y + x), pos2(c.x + y, c.y - x)], st);
 }
 
 pub fn dots(p: &Painter, c: Pos2, s: f32, col: Color32) {

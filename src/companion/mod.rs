@@ -61,6 +61,34 @@ pub fn run() {
     host::run();
 }
 
+/// Started by the sign-in task (sys/signin_task.rs), possibly before the desktop is there: wait
+/// for it. False = not needed (turned off, or running already), end.
+pub fn at_sign_in() -> bool {
+    use std::time::{Duration, Instant};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetShellWindow, IsWindowVisible};
+    use windows::core::{PCWSTR, w};
+    if !config::start_with_windows() || config::startup_disabled() || !config::Config::load().background {
+        return false;
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
+        // The Run entry was quicker (its dock hides the taskbar we'd be waiting for).
+        if crate::sys::companion::is_running() {
+            return false;
+        }
+        let ready = unsafe {
+            !GetShellWindow().is_invalid() && FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).is_ok_and(|h| IsWindowVisible(h).as_bool())
+        };
+        if ready {
+            // The taskbar is there but still reading its settings, which the dock remembers.
+            std::thread::sleep(Duration::from_millis(500));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 /// The options of the island, dock and mini monitor, shown on tabs of the main app's Settings
 /// page. They are stored by the companion itself (`%APPDATA%\RustTM\companion.toml`) and reach
 /// a running companion at once.

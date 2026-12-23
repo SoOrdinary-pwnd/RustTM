@@ -19,6 +19,13 @@ use windows::core::{BOOL, PWSTR};
 use super::config::Shortcut;
 
 pub const EXPLORER: &str = r"C:\Windows\explorer.exe";
+/// Windows' "Do you want to allow this app to make changes?". Asked for by a program that isn't
+/// in front, it waits minimised in the taskbar (the one the dock hides) until it is clicked.
+pub const UAC: &str = r"C:\Windows\System32\consent.exe";
+
+pub fn is_uac(target: &str) -> bool {
+    target.eq_ignore_ascii_case(UAC)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Win {
@@ -50,6 +57,31 @@ pub fn exe_of(pid: u32) -> Option<String> {
         let _ = CloseHandle(p);
         r.ok().map(|_| String::from_utf16_lossy(&buf[..n as usize]))
     }
+}
+
+/// `exe_of`, and [`UAC`] for the permission prompt: it belongs to Windows itself and doesn't let
+/// itself be opened, but its name is in the list of processes.
+fn program(pid: u32) -> String {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    if let Some(p) = exe_of(pid) {
+        return p;
+    }
+    let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    let mut found = false;
+    unsafe {
+        let Ok(s) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return String::new() };
+        let mut more = Process32FirstW(s, &mut e).is_ok();
+        while more && !found {
+            if e.th32ProcessID == pid {
+                let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+                found = String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("consent.exe");
+                break;
+            }
+            more = Process32NextW(s, &mut e).is_ok();
+        }
+        let _ = CloseHandle(s);
+    }
+    if found { UAC.to_string() } else { String::new() }
 }
 
 fn app_id(w: HWND) -> Option<String> {
@@ -93,6 +125,30 @@ pub fn is_splash(w: HWND) -> bool {
     s & WS_CAPTION.0 != WS_CAPTION.0 && s & WS_THICKFRAME.0 == 0
 }
 
+fn top_windows() -> Vec<HWND> {
+    unsafe extern "system" fn cb(w: HWND, lp: LPARAM) -> BOOL {
+        let v = unsafe { &mut *(lp.0 as *mut Vec<HWND>) };
+        v.push(w);
+        BOOL(1)
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut all as *mut _ as isize));
+    }
+    all
+}
+
+/// Permission prompts that are waiting. Windows doesn't report windows of programs with more
+/// rights than we have, so the dock looks for them now and then.
+pub fn uac_prompts() -> Vec<isize> {
+    let ask = |w: &HWND| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(*w, Some(&mut pid)) };
+        is_uac(&program(pid))
+    };
+    top_windows().into_iter().filter(|w| is_app_window(*w)).filter(ask).map(|w| w.0 as isize).collect()
+}
+
 /// What is known of the windows seen so far.
 #[derive(Default)]
 pub struct Known {
@@ -127,17 +183,8 @@ impl Order {
 impl Known {
     /// Every app window, oldest first (so icons keep their place).
     pub fn list(&mut self) -> Vec<Win> {
-        unsafe extern "system" fn cb(w: HWND, lp: LPARAM) -> BOOL {
-            let v = unsafe { &mut *(lp.0 as *mut Vec<HWND>) };
-            v.push(w);
-            BOOL(1)
-        }
-        let mut all: Vec<HWND> = Vec::new();
-        unsafe {
-            let _ = EnumWindows(Some(cb), LPARAM(&mut all as *mut _ as isize));
-        }
         let mut out: Vec<Win> = Vec::new();
-        for w in all {
+        for w in top_windows() {
             if is_app_window(w)
                 && let Some(w) = self.look(w)
                 && !w.title.is_empty()
@@ -161,7 +208,7 @@ impl Known {
         let target = match self.programs.get(&id) {
             Some((p, t)) if *p == pid => t.clone(),
             _ => {
-                let exe = exe_of(pid).unwrap_or_default();
+                let exe = program(pid);
                 // Store apps all live in one frame process: their app id tells them apart.
                 let t = if exe.to_lowercase().ends_with("\\applicationframehost.exe") {
                     app_id(w).map(|i| format!(r"shell:AppsFolder\{i}")).unwrap_or_default()
@@ -177,7 +224,11 @@ impl Known {
         if class_of(w) == "Progman" {
             return None;
         }
-        Some(Win { hwnd: id, title: String::from_utf16_lossy(&b[..n.min(b.len())]), key: target.to_lowercase(), target })
+        let mut title = String::from_utf16_lossy(&b[..n.min(b.len())]);
+        if title.is_empty() && is_uac(&target) {
+            title = "Windows is asking for permission".into();
+        }
+        Some(Win { hwnd: id, title, key: target.to_lowercase(), target })
     }
 }
 

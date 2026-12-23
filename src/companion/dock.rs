@@ -162,6 +162,8 @@ pub struct Dock {
     appbar: bool,
     refresh_at: Option<Instant>,
     poll_at: Option<Instant>,
+    /// When to look for a permission prompt again.
+    uac_at: Instant,
     /// Auto-hide: stays out at least until then.
     out_until: Option<Instant>,
     fullscreen: bool,
@@ -307,6 +309,7 @@ impl Dock {
             appbar: false,
             refresh_at: None,
             poll_at: None,
+            uac_at: Instant::now(),
             out_until: Some(Instant::now() + Duration::from_secs(2)),
             fullscreen: false,
             peek: None,
@@ -357,9 +360,10 @@ impl Dock {
         self.wake();
     }
 
-    /// The Windows key is ours while the dock is there and nothing covers the whole screen.
+    /// The Windows key is ours while the dock is there (over full-screen apps too, unless that
+    /// is turned off).
     fn listen(&mut self) {
-        let on = self.cfg.own_start && self.cfg.win_key && !self.fullscreen && !self.leaving;
+        let on = self.cfg.own_start && self.cfg.win_key && (self.cfg.win_key_full || !self.fullscreen) && !self.leaving;
         if on == self.win_key.is_some() {
             return;
         }
@@ -452,6 +456,13 @@ impl Dock {
                 g.send(genie::Cmd::Forget(w.hwnd));
             }
         }
+        // Hop, and come out, like for an app that wants attention.
+        for w in self.wins.iter().filter(|w| wins::is_uac(&w.target) && !old.iter().any(|o| o.hwnd == w.hwnd)) {
+            if w.hwnd != wins::foreground() {
+                self.urgent.insert(w.hwnd);
+                self.out_until = Some(Instant::now() + Duration::from_secs(3));
+            }
+        }
         // Up and running: its icon can stop bouncing.
         if !self.launching.is_empty() || self.waiting() {
             let news: Vec<Win> = self.wins.iter().filter(|w| !old.iter().any(|o| o.hwnd == w.hwnd)).cloned().collect();
@@ -474,7 +485,10 @@ impl Dock {
             }
         }
         for w in &self.wins {
-            if !self.names.contains_key(&w.key) {
+            // Says which program is asking.
+            if wins::is_uac(&w.target) {
+                self.names.insert(w.key.clone(), w.title.clone());
+            } else if !self.names.contains_key(&w.key) {
                 let n = if w.target.starts_with("shell:") { apps::item_name(&w.target).unwrap_or_else(|| w.title.clone()) } else { apps::program_name(&w.target) };
                 let n = n.strip_suffix(".exe").or(n.strip_suffix(".EXE")).map_or(n.clone(), str::to_string);
                 self.names.insert(w.key.clone(), n);
@@ -685,6 +699,7 @@ impl Dock {
             config::RUSTTM_TARGET => return Icon::RustTm,
             config::CLAUDE_TARGET => return Icon::Claude,
             t if apps::is_url(t) => return Icon::Web,
+            t if wins::is_uac(t) => return Icon::Shield,
             _ => {}
         }
         if let Some((a, b)) = self.tex.get(target) {
@@ -725,7 +740,8 @@ impl Dock {
         let start = self.start.as_ref().and_then(|l| l.s.due);
         let gone = (self.leaving && !self.s.shown).then(Instant::now);
         let look = (self.genie.is_some() && !self.fullscreen && !self.leaving).then_some(self.look_at);
-        [self.s.due, list, start, look, self.refresh_at, self.poll_at, self.out_until, gone].into_iter().flatten().min()
+        let uac = (!self.fullscreen && !self.leaving).then_some(self.uac_at);
+        [self.s.due, list, start, look, uac, self.refresh_at, self.poll_at, self.out_until, gone].into_iter().flatten().min()
     }
 
     fn visible(&self) -> bool {
@@ -752,6 +768,17 @@ impl Dock {
         if self.refresh_at.is_some_and(|t| t <= soon) {
             self.refresh();
         }
+        if self.uac_at <= soon {
+            self.uac_at = now + Duration::from_secs(1);
+            let mut asking = wins::uac_prompts();
+            let mut known: Vec<isize> = self.wins.iter().filter(|w| wins::is_uac(&w.target)).map(|w| w.hwnd).collect();
+            asking.sort_unstable();
+            known.sort_unstable();
+            if asking != known {
+                self.refresh();
+                self.wake();
+            }
+        }
         if self.look_at <= soon {
             self.look_at = now + Duration::from_millis(200);
             if self.genie.is_some() && !self.fullscreen {
@@ -771,7 +798,9 @@ impl Dock {
             let mut p = POINT::default();
             let _ = unsafe { GetCursorPos(&mut p) };
             let at_edge = self.cfg.auto_hide && p.y >= self.screen.bottom - 3 && p.x >= self.screen.left && p.x < self.screen.right;
-            self.out_until = (at_edge && !self.fullscreen && self.peek.is_none()).then(|| now + Duration::from_millis(250));
+            // A permission prompt keeps it out until it is answered.
+            let asked = self.cfg.auto_hide && self.wins.iter().any(|w| wins::is_uac(&w.target));
+            self.out_until = ((at_edge || asked) && !self.fullscreen && self.peek.is_none()).then(|| now + Duration::from_millis(250));
             self.s.request(now);
         }
         if self.poll_at.is_some_and(|t| t <= soon) {
@@ -1007,8 +1036,10 @@ impl Dock {
     /// Bring a window to the front, out of the icon of `h` when it was minimised.
     fn bring_up(&mut self, w: isize, h: Hit) {
         self.urgent.remove(&w);
+        let uac = self.wins.iter().any(|x| x.hwnd == w && wins::is_uac(&x.target));
         match (&self.genie, self.icon_area(h)) {
-            (Some(g), Some(icon)) if wins::minimized(w) => {
+            // Windows takes over the screen for it.
+            (Some(g), Some(icon)) if wins::minimized(w) && !uac => {
                 let to = wins::restored_bounds(w).map_or_else(|| self.middle(), |r| rect_area(&r));
                 g.send(genie::Cmd::Restore { hwnd: w, icon, to });
             }
@@ -1019,7 +1050,7 @@ impl Dock {
     /// Bring a window up, or put it away when it is already in front.
     fn toggle(&mut self, w: isize, h: Hit) {
         let icon = self.icon_area(h);
-        if wins::minimized(w) {
+        if wins::minimized(w) || self.wins.iter().any(|x| x.hwnd == w && wins::is_uac(&x.target)) {
             self.bring_up(w, h);
         } else if w == wins::foreground() {
             match (&self.genie, icon) {
@@ -1362,7 +1393,10 @@ impl Dock {
         if let Some(s) = self.start.as_mut().filter(|s| s.shown) {
             s.typing = on;
             s.s.request(Instant::now());
-            if !on {
+            if on {
+                // Opened over a full-screen app: the dock comes out with it.
+                self.set_fullscreen(crate::sys::gamewin::fullscreen_foreground().is_some());
+            } else {
                 self.close_start();
             }
             return;
@@ -1647,6 +1681,10 @@ impl Dock {
             if on {
                 self.close_list();
                 self.close_start();
+            } else if self.start.is_none() {
+                // Windows silently drops a listener that was too slow, which a heavy game can
+                // cause: start afresh after one.
+                self.win_key = None;
             }
             self.listen();
             self.edge();
@@ -2078,6 +2116,72 @@ impl Drop for Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Against the RustTM that is running (dock and its Start menu on): the Windows key over a
+    /// full-screen window. `cargo test over_full_screen -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn windows_key_over_full_screen() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetSystemMetrics, GetWindowTextW, MSG, PM_REMOVE, PeekMessageW, SM_CXSCREEN, SM_CYSCREEN,
+            SW_MINIMIZE, SW_SHOWMINNOACTIVE, WINDOW_EX_STYLE, WS_POPUP, WS_VISIBLE,
+        };
+        let pump = |ms: u64| unsafe {
+            let end = Instant::now() + Duration::from_millis(ms);
+            let mut m = MSG::default();
+            while Instant::now() < end {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let press = |vk: u16| unsafe {
+            for up in [false, true] {
+                let ki = KEYBDINPUT { wVk: VIRTUAL_KEY(vk), dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() };
+                assert_eq!(SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }], std::mem::size_of::<INPUT>() as i32), 1);
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        };
+        let front = || unsafe {
+            let h = GetForegroundWindow();
+            let mut b = [0u16; 128];
+            let n = GetWindowTextW(h, &mut b).max(0) as usize;
+            (h, format!("{} [{}]", String::from_utf16_lossy(&b[..n]), wins::class_of(h)))
+        };
+        unsafe {
+            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let game = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("RustTM full-screen test"), WS_POPUP | WS_VISIBLE, 0, 0, w, h, None, None, None, None).unwrap();
+            // A key press of our own gives the right to come forward.
+            press(0xE8);
+            let _ = SetForegroundWindow(game);
+            pump(2500);
+            let mut bad = Vec::new();
+            let mut check = |what: &str, ok: bool, now: String| {
+                println!("{} {what}: {now}", if ok { "ok  " } else { "FAIL" });
+                if !ok {
+                    bad.push(what.to_string());
+                }
+            };
+            check("full screen in front", crate::sys::gamewin::fullscreen_foreground().is_some() && front().0 == game, front().1);
+            for (round, minimises) in [(1, None), (2, None), (3, Some(SW_SHOWMINNOACTIVE)), (4, Some(SW_MINIMIZE))] {
+                press(VK_LWIN.0);
+                pump(900);
+                check(&format!("{round}: opens RustTM's Start"), front().1.starts_with("RustTM Start"), front().1);
+                // Some games minimise themselves when they lose the keyboard.
+                if let Some(how) = minimises {
+                    let _ = ShowWindow(game, how);
+                    pump(400);
+                    println!("     {round}: minimised, in front: {}", front().1);
+                }
+                press(if round == 2 { 0x1B } else { VK_LWIN.0 });
+                pump(1200);
+                check(&format!("{round}: back in the game"), front().0 == game && !wins::minimized(game.0 as isize), front().1);
+            }
+            let _ = DestroyWindow(game);
+            assert!(bad.is_empty(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn dropped_things_land_where_they_were_dropped() {

@@ -99,6 +99,7 @@ const SETTINGS: &[(&str, &str, Page)] = &[
     ("Start menu", "windows key", Page::Settings),
     ("RustTM's Start menu", "dock start button windows", Page::Settings),
     ("The Windows key opens it", "win key start menu", Page::Settings),
+    ("In full-screen games too", "win key windows key start menu fullscreen game", Page::Settings),
     ("Dock animations", "effects", Page::Settings),
     ("Magnify icons", "dock zoom", Page::Settings),
     ("Genie animation", "dock minimise effect", Page::Settings),

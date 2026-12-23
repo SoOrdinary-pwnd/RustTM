@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-use super::anim::{Spring, smoothstep};
+use super::anim::{Leaving, Spring, lerp, smoothstep};
 use super::glyphs::{self, G};
 use super::hub::*;
 use super::island::{Btn, Cx, Wake, snap};
@@ -81,6 +81,11 @@ pub struct PagesUi {
     sorted_by: Option<bool>,
     last_selected: usize,
     feel: HashMap<Btn, Feel>,
+    /// Labels of buttons that ask first: as usual, and when asking.
+    words: HashMap<HubAction, [String; 2]>,
+    /// The End button of each row comes and goes.
+    ends: HashMap<u64, Spring>,
+    pub leaving: Leaving,
     /// Last button clicked, and when: even the quickest click shows a full press.
     tap: Option<(Btn, f64)>,
     /// Switches flip at once; the PC's answer comes a moment later (new state, when).
@@ -107,6 +112,9 @@ impl PagesUi {
             self.last_selected = 0;
             self.feel.retain(|b, _| matches!(b, Btn::Hub(HubAction::Page(_))));
             self.glide.clear();
+            self.words.clear();
+            self.ends.clear();
+            self.leaving = Leaving::default();
         }
     }
 
@@ -279,7 +287,7 @@ pub fn draw_page(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut W
     match st.page {
         Page::Home => {}
         Page::Search => search(&mut c, r, f, st, wake),
-        Page::Tasks => tasks(&mut c, r, f, st),
+        Page::Tasks => tasks(&mut c, r, f, st, wake),
         Page::Clipboard => clipboard(&mut c, r, f, st),
         Page::Calendar => calendar(&mut c, r, f, st, wake),
         Page::Tools => tools(&mut c, r, f, st, wake),
@@ -331,18 +339,34 @@ fn empty(p: &Painter, area: Rect, title: &str, sub: &str) {
 }
 
 fn text_button(cx: &mut Cx, st: &mut PagesUi, a: HubAction, right: f32, cy: f32, label: &str, danger: bool) -> f32 {
-    let g = line(cx.p, label, semibold(12.5), if danger { Color32::WHITE } else { fg() });
-    let r = Rect::from_min_max(pos2(right - g.size().x - 20.0, cy - 12.0), pos2(right, cy + 12.0));
-    let b = Btn::Hub(a);
-    let hit = cx.button(b, r);
-    let t = st.touch(b, hit, false);
-    let body = t.rect(r, 0.09);
-    if danger {
-        fill(cx.p, body, 12.0, RED.gamma_multiply(0.9 + 0.1 * t.hover));
-    } else {
-        face(cx, body, 12.0, t);
+    let words = st.words.entry(a).or_insert_with(|| [label.to_string(), label.to_string()]);
+    let word = &mut words[usize::from(danger)];
+    if word != label {
+        *word = label.to_string();
     }
-    centred(cx.p, r.center(), g);
+    let g = line(cx.p, &words[0], semibold(12.5), fg());
+    let ask = line(cx.p, &words[1], semibold(12.5), Color32::WHITE);
+    let b = Btn::Hub(a);
+    let w = if danger { ask.size().x } else { g.size().x } + 20.0;
+    let hit = cx.button(b, Rect::from_min_max(pos2(right - w, cy - 12.0), pos2(right, cy + 12.0)));
+    let t = st.touch(b, hit, danger);
+    // Grows and turns red when it asks, and back.
+    let on = t.on;
+    let r = Rect::from_min_max(pos2(right - lerp(g.size().x, ask.size().x, on) - 20.0, cy - 12.0), pos2(right, cy + 12.0));
+    let body = t.rect(r, 0.09);
+    if on < 1.0 {
+        face(cx, body, 12.0, Touch { on: 0.0, ..t });
+    }
+    if on > 0.0 {
+        fill(cx.p, body, 12.0, RED.gamma_multiply((0.9 + 0.1 * t.hover) * on));
+    }
+    for (g, a, dy) in [(g, 1.0 - smoothstep(0.0, 0.55, on), -5.0 * on), (ask, smoothstep(0.4, 1.0, on), 5.0 * (1.0 - on))] {
+        if a > 0.004 {
+            let mut p = cx.p.with_clip_rect(body.intersect(cx.p.clip_rect()));
+            p.multiply_opacity(a);
+            centred(&p, r.center() + vec2(0.0, dy), g);
+        }
+    }
     r.min.x
 }
 
@@ -392,7 +416,7 @@ fn gauge(p: &Painter, r: Rect, name: &str, value: String, pctv: f32, hist: &std:
     mid(p, r.max.x - 10.0 - v.size().x, r.min.y + 16.0, v);
 }
 
-fn tasks(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi) {
+fn tasks(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) {
     let (p, s) = (cx.p, f.stats);
     let gw = (r.width() - 16.0) / 3.0;
     let gb = Rect::from_min_size(r.min, vec2(gw, 62.0));
@@ -432,10 +456,28 @@ fn tasks(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi) {
     }
     let vis = rows(area, list.len(), H, st, cx.ppp);
     let armed = st.armed.map(|a| a.0);
+    let mut leaving = std::mem::take(&mut st.leaving);
+    st.busy |= leaving.update(f.now, f.dt, list.iter().map(|t| (t.id, t.name.as_str())));
+    if let Some(s) = leaving.wake(f.now) {
+        wake.at(s);
+    }
+    st.ends.retain(|id, _| list.iter().any(|t| t.id == *id));
+    let off = snap(st.scroll.value.max(0.0), cx.ppp);
     clipped(cx, area, |cx| {
-        let p = cx.p;
+        if let Some((k, name, left)) = leaving.ghost() {
+            let mut p = cx.p.clone();
+            p.multiply_opacity(0.45 * left);
+            let cy = area.min.y + (k as f32 + 0.5 * left) * H - off;
+            mid(&p, area.min.x + 34.0 + (1.0 - left) * 40.0, cy, line_max(&p, name, regular(14.0), fg(), 200.0));
+        }
+        let whole = cx.p;
         for (i, rr) in vis {
             let t = list[i];
+            let rr = rr.translate(vec2(0.0, H * leaving.below(i)));
+            let mut p = whole.clone();
+            p.multiply_opacity(leaving.opacity(t.id));
+            let p = &p;
+            let cx = &mut Cx { p, ppp: cx.ppp, pointer: cx.pointer, press: cx.press, hits: &mut *cx.hits };
             let over = cx.pointer.is_some_and(|q| rr.contains(q));
             if over {
                 fill(p, rr.shrink2(vec2(0.0, 1.0)), 9.0, ink(0.06));
@@ -452,11 +494,32 @@ fn tasks(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi) {
             let m = line(p, &fmt_mem(t.mem), semibold(13.0), heat(t.mem as f32 / 2e8));
             mid(p, mem_r - m.size().x, cy, m);
             let a = HubAction::EndTask(t.id);
-            if t.can_end && (over || armed == Some(a)) {
-                text_button(cx, st, a, rr.max.x - 4.0, cy, if armed == Some(a) { "Sure?" } else { "End" }, armed == Some(a));
+            let live = t.can_end && (over || armed == Some(a)) && !leaving.ending(t.id);
+            if !live && !st.ends.contains_key(&t.id) {
+                continue;
             }
+            let s = st.ends.entry(t.id).or_default();
+            s.target = f32::from(u8::from(live));
+            st.busy |= s.update(f.dt, 0.20, 1.0, 0.01);
+            let here = s.value;
+            if !live && here == 0.0 {
+                st.ends.remove(&t.id);
+                continue;
+            }
+            let mut q = p.clone();
+            q.multiply_opacity(here.clamp(0.0, 1.0));
+            let mut none = Vec::new();
+            let mut c = Cx {
+                p: &q,
+                ppp: cx.ppp,
+                pointer: cx.pointer.filter(|_| live),
+                press: cx.press.filter(|_| live),
+                hits: if live { &mut *cx.hits } else { &mut none },
+            };
+            text_button(&mut c, st, a, rr.max.x - 4.0 + 8.0 * (1.0 - here), cy, if armed == Some(a) { "Sure?" } else { "End" }, armed == Some(a));
         }
     });
+    st.leaving = leaving;
     scrollbar(p, area, list.len(), H, st);
     let left = text_button(cx, st, HubAction::OpenRustTm, r.max.x, r.max.y - 11.0, "Open RustTM", false);
     footer(cx, r, &format!("{} apps and background processes", list.len()), f, left);

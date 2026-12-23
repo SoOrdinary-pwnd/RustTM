@@ -48,10 +48,43 @@ fn run(c: &mut Command) -> Result<(), String> {
 
 /// Is the task there? (Anyone can query it.)
 pub fn exists() -> bool {
-    run(schtasks().args(["/query", "/tn", TASK_NAME])).is_ok()
+    task_exists(TASK_NAME)
 }
 
-fn xml_escape(s: &str) -> String {
+pub(super) fn task_exists(name: &str) -> bool {
+    run(schtasks().args(["/query", "/tn", name])).is_ok()
+}
+
+pub(super) fn delete_task(name: &str) -> Result<(), String> {
+    run(schtasks().args(["/delete", "/tn", name, "/f"]))
+}
+
+/// The signed-in user as the Task Scheduler wants it.
+pub(super) fn user() -> Result<String, String> {
+    match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(d), Ok(u)) if !d.is_empty() => Ok(format!("{d}\\{u}")),
+        (_, Ok(u)) => Ok(u),
+        _ => Err("Couldn't tell which user is signed in.".into()),
+    }
+}
+
+/// Create the task, or replace the one with that name.
+pub(super) fn register(name: &str, xml: &str) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    // schtasks wants the XML as UTF-16 with a byte-order mark.
+    let path = std::env::temp_dir().join(format!("RustTM-task-{}-{}.xml", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let r = run(schtasks().args(["/create", "/tn", name, "/f", "/xml"]).arg(&path));
+    let _ = std::fs::remove_file(&path);
+    r
+}
+
+pub(super) fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
@@ -61,11 +94,7 @@ pub fn create() -> Result<(), String> {
     super::taskmgr_hook::copy_self()?;
     let exe = super::taskmgr_hook::installed_exe();
     let dir = exe.parent().map(|d| d.display().to_string()).unwrap_or_default();
-    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
-        (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
-        (_, Ok(u)) => u,
-        _ => return Err("Couldn't tell which user is signed in.".into()),
-    };
+    let user = user()?;
     // No trigger: it only runs when RustTM asks for it. Interactive token = the signed-in
     // user's own desktop, elevated ("HighestAvailable"), no password stored.
     let xml = format!(
@@ -111,22 +140,13 @@ pub fn create() -> Result<(), String> {
         flag = FROM_TASK_FLAG,
         dir = xml_escape(&dir),
     );
-    // schtasks wants the XML as UTF-16 with a byte-order mark.
-    let path = std::env::temp_dir().join(format!("RustTM-admin-task-{}.xml", std::process::id()));
-    let mut bytes = vec![0xFF, 0xFE];
-    for u in xml.encode_utf16() {
-        bytes.extend_from_slice(&u.to_le_bytes());
-    }
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    let r = run(schtasks().args(["/create", "/tn", TASK_NAME, "/f", "/xml"]).arg(&path));
-    let _ = std::fs::remove_file(&path);
-    r
+    register(TASK_NAME, &xml)
 }
 
 /// Remove the task. Needs administrator rights. Fine if it isn't there.
 pub fn delete() -> Result<(), String> {
     if exists() {
-        run(schtasks().args(["/delete", "/tn", TASK_NAME, "/f"]))?;
+        delete_task(TASK_NAME)?;
     }
     // The Program Files copy stays while the Task Manager replacement uses it.
     if super::taskmgr_hook::hook() == super::taskmgr_hook::Hook::NotSet {

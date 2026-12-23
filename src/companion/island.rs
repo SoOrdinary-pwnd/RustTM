@@ -164,6 +164,52 @@ enum PowerMenu {
     Confirm(PowerAction),
 }
 
+/// The row of app tiles, the power choices and the question glide into each other.
+#[derive(Clone, Copy, Debug, Default)]
+struct PowerAnim {
+    /// App tiles (0) or the power menu (1).
+    open: Spring,
+    /// In the power menu: its choices (0) or the question (1).
+    ask: Spring,
+    /// What the question is about (also while it fades away).
+    about: Option<PowerAction>,
+}
+
+impl PowerAnim {
+    fn update(&mut self, menu: PowerMenu, dt: f32) -> bool {
+        let shown = self.open.value > 0.0 || self.open.target > 0.0;
+        self.open.target = f32::from(u8::from(menu != PowerMenu::Closed));
+        match menu {
+            PowerMenu::Confirm(a) => {
+                self.about = Some(a);
+                self.ask.target = 1.0;
+                // Straight to the question: there is nothing to come from.
+                if !shown {
+                    self.ask.snap(1.0);
+                }
+            }
+            PowerMenu::Open => self.ask.target = 0.0,
+            // What is there closes as it is, without the choices flashing up again.
+            PowerMenu::Closed => self.ask.target = self.ask.target.round(),
+        }
+        let (resp, damp) = if menu == PowerMenu::Closed { (0.32, 1.0) } else { (0.42, 0.80) };
+        let a = self.open.update(dt, resp, damp, 0.002);
+        let b = self.ask.update(dt, 0.34, 0.95, 0.002);
+        if menu == PowerMenu::Closed && !a {
+            self.ask.snap(0.0);
+        }
+        a || b
+    }
+
+    fn snap(&mut self, menu: PowerMenu) {
+        self.open.snap(0.0);
+        self.ask.snap(0.0);
+        self.update(menu, 0.0);
+        self.open.snap(self.open.target);
+        self.ask.snap(self.ask.target);
+    }
+}
+
 /// What a frame wants from the host.
 pub struct Output {
     pub actions: Vec<Action>,
@@ -230,6 +276,7 @@ pub struct IslandUi {
     orient_at: f64,
     press: Option<Btn>,
     power: PowerMenu,
+    power_a: PowerAnim,
     marquee_key: u64,
     marquee_t0: f64,
     lyr: LyricAnim,
@@ -271,6 +318,7 @@ impl IslandUi {
     pub fn collapse_now(&mut self) {
         self.expanded = false;
         self.power = PowerMenu::Closed;
+        self.power_a.snap(self.power);
         self.press = None;
         self.hover_since = None;
         self.leave_since = None;
@@ -312,6 +360,7 @@ impl IslandUi {
     #[allow(dead_code)]
     pub fn open_power(&mut self, confirm: bool) {
         self.power = if confirm { PowerMenu::Confirm(PowerAction::ShutDown) } else { PowerMenu::Open };
+        self.power_a.snap(self.power);
     }
 
     fn expand(&mut self, now: f64) {
@@ -321,6 +370,7 @@ impl IslandUi {
                 self.pages.go(Page::Home, now);
             }
             self.expanded = true;
+            self.power_a.snap(self.power);
             self.expanded_at = now;
             self.layout_at = now;
         }
@@ -987,6 +1037,9 @@ fn click(st: &mut IslandUi, b: Btn, now: f64, actions: &mut Vec<Action>) {
                 return;
             }
             st.pages.armed = None;
+            if let HubAction::EndTask(id) = a {
+                st.pages.leaving.ask(id, now);
+            }
             if let HubAction::Page(pg) = a
                 && pg != st.pages.page
             {
@@ -1426,10 +1479,41 @@ fn draw_expanded(cx: &mut Cx, r: Rect, lay: &Lay, v: &View, st: &mut IslandUi, w
 
     // ---- dock / power menu ----
     let dy = top + lay.dock_y;
-    match st.power {
-        PowerMenu::Closed => draw_dock(cx, x0, x1, dy, v),
-        PowerMenu::Open => draw_power_menu(cx, x0, x1, dy, lay.narrow),
-        PowerMenu::Confirm(a) => draw_confirm(cx, x0, x1, dy, lay.narrow, a),
+    *moving |= st.power_a.update(st.power, st.dt);
+    let (open, ask) = (st.power_a.open.value, st.power_a.ask.value);
+    if open == 0.0 {
+        draw_dock(cx, x0, x1, dy, v, true);
+        return;
+    }
+    // Several of them at once while it changes; only the one that stays can be clicked.
+    let mut layer = |alpha: f32, dx: f32, live: bool, draw: &mut dyn FnMut(&mut Cx, f32)| {
+        if alpha <= 0.004 {
+            return;
+        }
+        let mut p = cx.p.clone();
+        p.multiply_opacity(alpha.min(1.0));
+        let mut none = Vec::new();
+        let mut c = Cx {
+            p: &p,
+            ppp: cx.ppp,
+            pointer: cx.pointer.filter(|_| live),
+            press: cx.press.filter(|_| live),
+            hits: if live { &mut *cx.hits } else { &mut none },
+        };
+        draw(&mut c, dx);
+    };
+    let from = power_tile(x0, x1, dy, v, ppp);
+    let closed = st.power == PowerMenu::Closed;
+    layer(1.0 - smoothstep(0.0, 0.5, open), -14.0 * open.min(1.0), closed, &mut |c, dx| draw_dock(c, x0 + dx, x1 + dx, dy, v, false));
+    let menu = 1.0 - smoothstep(0.0, 0.6, ask);
+    layer(menu, -12.0 * ask, st.power == PowerMenu::Open, &mut |c, dx| draw_power_menu(c, x0, x1, dy, lay.narrow, from, open, dx));
+    // The power button turns into the X (and back). With a question it isn't there.
+    let button = if lay.narrow { 1.0 - smoothstep(0.0, 0.5, open) } else { 1.0 - smoothstep(0.0, 0.6, ask) * smoothstep(0.0, 0.9, open) };
+    layer(button, 0.0, st.power == PowerMenu::Open && !lay.narrow || closed, &mut |c, _| draw_power_button(c, x1, dy, from, open, closed));
+    if let Some(a) = st.power_a.about {
+        layer(smoothstep(0.25, 1.0, ask) * smoothstep(0.3, 0.9, open), 16.0 * (1.0 - ask), matches!(st.power, PowerMenu::Confirm(_)), &mut |c, dx| {
+            draw_confirm(c, x0, x1, dy, lay.narrow, a, dx)
+        });
     }
 }
 
@@ -1562,12 +1646,48 @@ fn tile(cx: &mut Cx, b: Btn, r: Rect, danger: bool) -> (bool, bool) {
     (hov, down)
 }
 
+/// Power sits at the far right of the last row of app tiles.
+fn power_tile(x0: f32, x1: f32, y: f32, v: &View, ppp: f32) -> Rect {
+    let rows = dock_count(v).div_ceil(tiles_per_row(x1 - x0));
+    Rect::from_min_size(pos2(snap(x1 - TILE, ppp), snap(y + (rows - 1) as f32 * (TILE + 8.0), ppp)), vec2(TILE, TILE))
+}
+
+/// Between the power button (`open` 0) and the X that closes its menu (1).
+fn draw_power_button(cx: &mut Cx, x1: f32, y: f32, from: Rect, open: f32, closed: bool) {
+    let p = cx.p;
+    let to = Rect::from_min_size(pos2(snap(x1 - TILE, cx.ppp), snap(y, cx.ppp)), vec2(TILE, TILE));
+    let r = between(from, to, open);
+    let (hov, _) = tile(cx, if closed { Btn::Power } else { Btn::PowerCancel }, r, closed);
+    let t = open.clamp(0.0, 1.0);
+    // The red it had under the pointer cools down.
+    if !closed {
+        shapes::squircle_fill(p, r, r.height() * 0.28 * round_k().min(1.15), Fill::Color(RED.gamma_multiply(0.32 * (1.0 - t))));
+    }
+    let mark = |a: f32| {
+        let mut q = p.clone();
+        q.multiply_opacity(a);
+        q
+    };
+    let c = r.center();
+    let old = 1.0 - smoothstep(0.0, 0.55, t);
+    if old > 0.004 {
+        icons::power(&mark(old), c, 18.0 * lerp(0.55, 1.0, old), if closed && !hov { fg() } else { RED });
+    }
+    let new = smoothstep(0.3, 0.95, t);
+    if new > 0.004 {
+        icons::close_turned(&mark(new), c, 11.0 * lerp(0.4, 1.0, new), if hov { fg() } else { dim() }, (1.0 - open) * -1.6);
+    }
+}
+
+fn between(a: Rect, b: Rect, t: f32) -> Rect {
+    Rect::from_center_size(a.center() + (b.center() - a.center()) * t, a.size() + (b.size() - a.size()) * t.min(1.0))
+}
+
 /// App tiles in a wrapping grid: the user's shortcuts, the "+" tile (always last, can't be
 /// removed), and the power button at the far right of the last row.
-fn draw_dock(cx: &mut Cx, x0: f32, x1: f32, y: f32, v: &View) {
+fn draw_dock(cx: &mut Cx, x0: f32, x1: f32, y: f32, v: &View, power: bool) {
     let p = cx.p;
     let ppp = cx.ppp;
-    let n = dock_count(v);
     let per_row = tiles_per_row(x1 - x0);
     let pos_of = |i: usize| {
         let (row, colm) = (i / per_row, i % per_row);
@@ -1606,10 +1726,8 @@ fn draw_dock(cx: &mut Cx, x0: f32, x1: f32, y: f32, v: &View) {
             hint = Some(("Add an app".into(), r));
         }
     }
-    if v.cfg.power {
-        // Power sits at the far right of the last row.
-        let rows = n.div_ceil(per_row);
-        let r = Rect::from_min_size(pos2(snap(x1 - TILE, ppp), snap(y + (rows - 1) as f32 * (TILE + 8.0), ppp)), vec2(TILE, TILE));
+    if v.cfg.power && power {
+        let r = power_tile(x0, x1, y, v, ppp);
         let (hov, _) = tile(cx, Btn::Power, r, true);
         icons::power(p, r.center(), 18.0, if hov { RED } else { fg() });
         if hov {
@@ -1631,14 +1749,26 @@ fn draw_dock(cx: &mut Cx, x0: f32, x1: f32, y: f32, v: &View) {
 }
 
 fn pill_button(cx: &mut Cx, b: Btn, r: Rect, label: &str, icon: Option<PowerAction>, style: u8) {
+    pill_moving(cx, b, r, r, 1.0, label, icon, style);
+}
+
+/// A pill on its way to `to`, now at `r`. `text`: how much of its label can be seen.
+#[allow(clippy::too_many_arguments)]
+fn pill_moving(cx: &mut Cx, b: Btn, to: Rect, r: Rect, text: f32, label: &str, icon: Option<PowerAction>, style: u8) {
     // style: 0 normal, 1 destructive (red fill)
     let p = cx.p;
-    let (hov, down) = cx.button(b, r);
+    let (hov, down) = cx.button(b, to);
     let bg = match style {
         1 => RED.gamma_multiply(if down { 0.75 } else if hov { 1.0 } else { 0.88 }),
         _ => ink(if down { 0.2 } else if hov { 0.14 } else { 0.08 }),
     };
     shapes::squircle_fill(p, r, r.height() / 2.0, Fill::Color(bg));
+    if text <= 0.004 {
+        return;
+    }
+    let mut p = p.clone();
+    p.multiply_opacity(text);
+    let p = &p;
     let g = line(p, label, semibold(13.0), fg());
     let iw = if icon.is_some() { 22.0 } else { 0.0 };
     let total = iw + g.size().x;
@@ -1658,8 +1788,27 @@ fn pill_button(cx: &mut Cx, b: Btn, r: Rect, label: &str, icon: Option<PowerActi
 
 const POWER_ITEMS: [PowerAction; 4] = [PowerAction::Lock, PowerAction::Sleep, PowerAction::Restart, PowerAction::ShutDown];
 
-fn draw_power_menu(cx: &mut Cx, x0: f32, x1: f32, y: f32, narrow: bool) {
+/// The choices come out of the power button one after another, the nearest first, and go back
+/// into it. `open`: 0 = all in the button, 1 = all in place.
+#[allow(clippy::too_many_arguments)]
+fn draw_power_menu(cx: &mut Cx, x0: f32, x1: f32, y: f32, narrow: bool, from: Rect, open: f32, dx: f32) {
     let ppp = cx.ppp;
+    let last = POWER_ITEMS.len() - 1;
+    const LATER: f32 = 0.08;
+    // How far number `n` (0 = the first to leave) has come.
+    let part = |n: usize| (open * (1.0 + last as f32 * LATER) - n as f32 * LATER).clamp(0.0, open.max(1.0));
+    let mut item = |to: Rect, n: usize, b: Btn, label: &str, icon: Option<PowerAction>| {
+        let t = part(n);
+        if t <= 0.0 && open < 1.0 {
+            cx.button(b, to);
+            return;
+        }
+        let r = if t == 1.0 { to } else { between(from, to, t) }.translate(vec2(dx, 0.0));
+        let mut p = cx.p.clone();
+        p.multiply_opacity(smoothstep(0.0, 0.6, t));
+        let mut c = Cx { p: &p, ppp, pointer: cx.pointer, press: cx.press, hits: &mut *cx.hits };
+        pill_moving(&mut c, b, to, r, smoothstep(0.80, 0.99, t), label, icon, 0);
+    };
     if narrow {
         let w = ((x1 - x0) - 8.0) / 2.0;
         for (i, a) in POWER_ITEMS.into_iter().enumerate() {
@@ -1667,23 +1816,23 @@ fn draw_power_menu(cx: &mut Cx, x0: f32, x1: f32, y: f32, narrow: bool) {
                 pos2(snap(x0 + (i % 2) as f32 * (w + 8.0), ppp), snap(y + (i / 2) as f32 * 44.0, ppp)),
                 vec2(w, 36.0),
             );
-            pill_button(cx, Btn::PowerItem(a), r, a.label(), Some(a), 0);
+            item(r, last - i, Btn::PowerItem(a), a.label(), Some(a));
         }
         let r = Rect::from_min_size(pos2(x0, snap(y + 88.0, ppp)), vec2(x1 - x0, 36.0));
-        pill_button(cx, Btn::PowerCancel, r, "Cancel", None, 0);
+        item(r, 0, Btn::PowerCancel, "Cancel", None);
         return;
     }
-    let cancel = Rect::from_min_size(pos2(snap(x1 - TILE, ppp), snap(y, ppp)), vec2(TILE, TILE));
-    let w = ((cancel.min.x - 10.0 - x0) - 3.0 * 8.0) / 4.0;
+    let w = ((snap(x1 - TILE, ppp) - 10.0 - x0) - 3.0 * 8.0) / 4.0;
     for (i, a) in POWER_ITEMS.into_iter().enumerate() {
         let r = Rect::from_min_size(pos2(snap(x0 + i as f32 * (w + 8.0), ppp), snap(y, ppp)), vec2(w, TILE));
-        pill_button(cx, Btn::PowerItem(a), r, a.label(), Some(a), 0);
+        item(r, last - i, Btn::PowerItem(a), a.label(), Some(a));
     }
-    let (hov, _) = tile(cx, Btn::PowerCancel, cancel, false);
-    icons::close(cx.p, cancel.center(), 11.0, if hov { fg() } else { dim() });
 }
 
-fn draw_confirm(cx: &mut Cx, x0: f32, x1: f32, y: f32, narrow: bool, a: PowerAction) {
+/// `dx`: still this far to the right (it glides in).
+#[allow(clippy::too_many_arguments)]
+fn draw_confirm(cx: &mut Cx, x0: f32, x1: f32, y: f32, narrow: bool, a: PowerAction, dx: f32) {
+    let (x0, x1) = (x0 + dx, x1 + dx);
     let p = cx.p;
     let ppp = cx.ppp;
     let q = match a {
