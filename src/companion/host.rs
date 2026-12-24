@@ -920,7 +920,7 @@ impl App {
         let Some(iw) = self.island.as_mut() else { return };
         // CJK titles need a CJK font (loaded only when such a song plays).
         if !iw.s.cjk && (track.as_ref().is_some_and(|t| text::needs_cjk(&t.title) || text::needs_cjk(&t.artist)) || snap.needs_cjk()) {
-            iw.s.ctx.set_fonts(fonts::definitions(true));
+            iw.s.ctx.set_fonts(fonts::definitions());
             iw.s.cjk = true;
         }
         let lyr = track.as_ref().filter(|t| t.key == lyrics.key && !t.ad).map(|_| &lyrics.state);

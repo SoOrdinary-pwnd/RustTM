@@ -54,7 +54,7 @@ fn variable(var: &Arc<FontData>, wght: f32, opsz: f32) -> Arc<FontData> {
 ///
 /// Families: Proportional (Segoe UI Variable Text, or Segoe UI), `semibold`, and `display`
 /// (Segoe UI Variable Display Semibold for big numbers; Segoe UI Semibold without it).
-pub fn definitions(cjk: bool) -> FontDefinitions {
+pub fn definitions() -> FontDefinitions {
     let regular = load("segoeui.ttf");
     let Some(regular) = regular else {
         // Not on Windows (tests) or fonts missing: egui's built-in font, same families.
@@ -72,13 +72,16 @@ pub fn definitions(cjk: bool) -> FontDefinitions {
         d.font_data.insert("arial".into(), a);
         fallbacks.push("arial".to_string());
     }
-    if cjk {
-        for (key, file) in [("cjk", "msyh.ttc"), ("cjk", "YuGothM.ttc"), ("cjk", "malgun.ttf")] {
-            if let Some(f) = load(file) {
-                d.font_data.insert(key.into(), f);
-                fallbacks.push(key.to_string());
-                break;
-            }
+    for (key, file) in [
+        ("cjk", "msyh.ttc"),
+        ("cjk", "msyhbd.ttc"),
+        ("cjk", "YuGothM.ttc"),
+        ("cjk", "malgun.ttf"),
+    ] {
+        if let Some(f) = load(file) {
+            d.font_data.insert(key.into(), f);
+            fallbacks.push(key.to_string());
+            break;
         }
     }
     let var = load("SegUIVar.ttf").filter(|v| !v.variation_axes().is_empty());

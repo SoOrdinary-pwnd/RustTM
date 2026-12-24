@@ -193,7 +193,7 @@ impl Surface {
             );
         }
         let ctx = egui::Context::default();
-        ctx.set_fonts(super::fonts::definitions(false));
+        ctx.set_fonts(super::fonts::definitions());
         ctx.options_mut(|o| {
             o.theme_preference = egui::ThemePreference::Dark;
         });
