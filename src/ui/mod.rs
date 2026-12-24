@@ -511,6 +511,21 @@ fn install_fonts(ctx: &egui::Context) {
         put("icons_inline", FontData::from_blob(b, 0).tweak(FontTweak { y_offset_factor: 0.14, ..Default::default() }));
     }
     let has_sym = read("seguisym.ttf").map(|b| put("symbols", FontData::from_blob(b, 0))).is_some();
+    let has_cjk = [
+        "msyh.ttc",
+        "msyhbd.ttc",
+        "msjh.ttc",
+        "msjhbd.ttc",
+        "YuGothM.ttc",
+        "malgun.ttf",
+    ].iter().any(|file| {
+        if let Some(b) = read(file) {
+            put("cjk", FontData::from_blob(b, 0));
+            true
+        } else {
+            false
+        }
+    });
     let mono = match read("consola.ttf") {
         Some(b) => {
             put("mono", FontData::from_blob(b, 0));
@@ -535,6 +550,9 @@ fn install_fonts(ctx: &egui::Context) {
         }
         if has_sym {
             v.push("symbols".into());
+        }
+        if has_cjk {
+            v.push("cjk".into());
         }
         v.dedup();
         v
