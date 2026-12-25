@@ -382,7 +382,7 @@ pub fn show(app: &mut RustTm, ui: &mut Ui) {
                     (Sort::MemAvg, "Avg memory", true, "Average RAM it used."),
                     (Sort::MemPeak, "Peak memory", true, "The most RAM it used at any minute."),
                     (Sort::Gpu, "Avg GPU", true, "Average graphics card load it caused."),
-                    (Sort::Disk, "Disk I/O", true, "Total data it read and wrote."),
+                    (Sort::Disk, "Disk I/O", true, "About how much it read from and wrote to your drives. Windows doesn't measure this for each app, so it is worked out from the drives' own total."),
                 ];
                 for (i, (c, t, right, tip)) in cols.into_iter().enumerate() {
                     if i > 0 && !show[i - 1] {

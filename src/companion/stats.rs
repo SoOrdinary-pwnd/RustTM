@@ -41,6 +41,7 @@ fn run(shared: Arc<Shared>, notify: impl Fn()) {
     let mut last = Instant::now();
     let mut last_io = Instant::now();
     let mut last_procs: Option<Instant> = None;
+    let mut io = crate::history::IoGuard::default();
     let mut proc_slot = u64::MAX;
     let mut gpu_temp: Option<u32> = None;
     let mut nv_usage: Option<f32> = None;
@@ -117,6 +118,7 @@ fn run(shared: Arc<Shared>, notify: impl Fn()) {
         let slot = secs / 20;
         if secs % 20 >= 15 && slot != proc_slot {
             proc_slot = slot;
+            let began = secs;
             sys.refresh_processes_specifics(
                 ProcessesToUpdate::All,
                 true,
@@ -137,6 +139,7 @@ fn run(shared: Arc<Shared>, notify: impl Fn()) {
                     if pid == 0 {
                         continue;
                     }
+                    let counts = io.counts(pid, p.start_time());
                     let exe = p.exe().map(|e| e.to_path_buf());
                     let pname = p.name().to_string_lossy().to_string();
                     let key = match &exe {
@@ -162,12 +165,20 @@ fn run(shared: Arc<Shared>, notify: impl Fn()) {
                     e.cpu += (p.cpu_usage() / ncpu).clamp(0.0, 100.0);
                     e.mem += p.memory();
                     e.gpu += p.gpu_usage().unwrap_or(0.0);
-                    let du = p.disk_usage();
-                    e.disk_bps += (du.read_bytes + du.written_bytes) as f64 / span.max(1.0);
+                    if counts {
+                        let du = p.disk_usage();
+                        e.disk_bps += (du.read_bytes + du.written_bytes) as f64 / span.max(1.0);
+                    }
                 }
                 let apps: Vec<AppSample> = per.into_values().collect();
                 recorder.feed_apps(&apps, span);
+            } else {
+                // The first look: only remember who is there.
+                for (pid, p) in sys.processes() {
+                    io.counts(pid.as_u32(), p.start_time());
+                }
             }
+            io.done(began, |pid| sys.process(sysinfo::Pid::from_u32(pid)).is_some());
             if names.len() > 2000 {
                 names.clear();
             }

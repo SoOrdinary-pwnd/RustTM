@@ -181,6 +181,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
     let mut adapters_at = Instant::now();
     let mut last = Instant::now();
     let mut seq = 0u64;
+    let mut io = crate::history::IoGuard::default();
 
     // Prime CPU counters so the first snapshot has real values.
     sys.refresh_cpu_all();
@@ -195,6 +196,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
         let dt = t0.duration_since(last).as_secs_f64().max(0.05);
         last = t0;
 
+        let began = crate::history::unix_now() as u64;
         sys.refresh_cpu_all();
         sys.refresh_memory();
         sys.refresh_processes_specifics(
@@ -262,6 +264,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
                 ProcKind::Background
             };
             let du = p.disk_usage();
+            let (read, written) = if io.counts(pid, p.start_time()) { (du.read_bytes, du.written_bytes) } else { (0, 0) };
             let name = if name.is_empty() { format!("PID {pid}") } else { name };
             let display = match &exe {
                 Some(path) => match descs.get(path) {
@@ -295,8 +298,8 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
                 exe,
                 cpu: (p.cpu_usage() / ncpu).clamp(0.0, 100.0),
                 mem: p.memory(),
-                disk_read_bps: (du.read_bytes as f64 / dt) as u64,
-                disk_write_bps: (du.written_bytes as f64 / dt) as u64,
+                disk_read_bps: (read as f64 / dt) as u64,
+                disk_write_bps: (written as f64 / dt) as u64,
                 gpu: p.gpu_usage(),
                 gpu_mem: gpu_pids.get(&pid).copied(),
                 user,
@@ -309,6 +312,7 @@ fn run(ctx: egui::Context, shared: Arc<Shared>) {
                 eco: is_eco,
             });
         }
+        io.done(began, |pid| sys.process(sysinfo::Pid::from_u32(pid)).is_some());
         if refresh_eco {
             let alive: HashSet<u32> = procs.iter().map(|p| p.pid).collect();
             eco.retain(|pid, _| alive.contains(pid));
