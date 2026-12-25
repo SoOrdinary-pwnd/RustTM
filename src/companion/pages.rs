@@ -16,6 +16,8 @@ use super::state::{Stats, fmt_gb};
 
 #[path = "wifi_ui.rs"]
 mod wifi_ui;
+#[path = "mixer_ui.rs"]
+mod mixer_ui;
 
 /// Tab bar height, and the space between it and the page.
 pub const TABS_H: f32 = 44.0;
@@ -29,6 +31,7 @@ const FOOT_H: f32 = 28.0;
 pub enum SliderId {
     Volume,
     Brightness,
+    App(u64),
 }
 
 /// Motion of one button, each 0..1.
@@ -95,6 +98,7 @@ pub struct PagesUi {
     tab: Option<Spring>,
     /// Part of the Wi-Fi panel last shown.
     wifi: WifiView,
+    mixer: bool,
     now: f64,
     dt: f32,
     busy: bool,
@@ -740,6 +744,15 @@ fn controls(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) 
         st.armed = None;
         wake.at(0.0);
     }
+    if st.mixer != f.hub.mixer {
+        st.mixer = f.hub.mixer;
+        st.page_at = f.now;
+        st.scroll.snap(0.0);
+        wake.at(0.0);
+    }
+    if f.hub.mixer {
+        return mixer_ui::panel(cx, r, f, st, wake);
+    }
     if view != WifiView::Closed {
         return wifi_ui::panel(cx, r, f, st, wake);
     }
@@ -757,8 +770,11 @@ fn controls(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) 
     }
     // Output device: click for the next one.
     let o = row(1.0);
+    if c.volume.is_some() {
+        text_button(cx, st, HubAction::MixOpen, o.max.x + 4.0, o.center().y - 3.0, "Apps", false);
+    }
     if !c.output.is_empty() {
-        let b = Rect::from_min_max(pos2(o.min.x + 36.0, o.min.y + 1.0), pos2(o.max.x + 4.0, o.max.y - 7.0));
+        let b = Rect::from_min_max(pos2(o.min.x + 36.0, o.min.y + 1.0), pos2(o.max.x - 54.0, o.max.y - 7.0));
         let many = c.outputs > 1;
         let hit = if many { cx.button(Btn::Hub(HubAction::NextOutput), b) } else { (false, false) };
         let hov = hit.0;
@@ -786,15 +802,22 @@ fn controls(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) 
     let mic = sw(HubAction::MicMute, c.mic_muted.map(|m| !m));
     let dark = sw(HubAction::DarkMode, Some(c.dark));
     let awake = sw(HubAction::KeepAwake, Some(f.hub.awake));
+    let cable = c.net.link == Link::Cable;
     let tiles: [(HubAction, G, &str, String, bool, bool); 6] = [
-        (
-            HubAction::Wifi,
-            G::Wifi,
-            "Wi-Fi",
-            if wifi == Some(true) && !c.wifi_name.is_empty() { c.wifi_name.clone() } else { onoff(wifi) },
-            wifi == Some(true),
-            wifi.is_some(),
-        ),
+        if wifi.is_none() && cable {
+            // No Wi-Fi in this PC: its place goes to the cable.
+            let state = if c.net.online { "Connected" } else { "No internet" };
+            (HubAction::Ethernet, G::Ethernet, "Ethernet", state.into(), c.net.online, true)
+        } else {
+            (
+                HubAction::Wifi,
+                G::Wifi,
+                "Wi-Fi",
+                if wifi == Some(true) && !c.wifi_name.is_empty() { c.wifi_name.clone() } else { onoff(wifi) },
+                wifi == Some(true),
+                wifi.is_some(),
+            )
+        },
         (HubAction::Bluetooth, G::Bluetooth, "Bluetooth", onoff(bluetooth), bluetooth == Some(true), bluetooth.is_some()),
         (
             HubAction::MicMute,
@@ -855,7 +878,7 @@ fn controls(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) 
         mid(p, x, b.center().y - 9.0, line_max(p, name, semibold(13.5), if avail { fg() } else { faint() }, room));
         mid(p, x, b.center().y + 9.5, line_max(p, &state, regular(12.5), dim(), room));
     }
-    footer(cx, r, "", f, r.max.x);
+    footer(cx, r, if cable && wifi.is_some() { c.net.text() } else { "" }, f, r.max.x);
 }
 
 // ------------------------------------------------------------------------------------------

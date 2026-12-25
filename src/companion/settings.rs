@@ -274,6 +274,14 @@ fn island(ui: &mut Ui, c: &mut Cached) {
     }
 
     card(ui, "Games & full screen", "What the island does while something covers the whole screen.", |ui| {
+        check(
+            ui,
+            "Show FPS in games",
+            "In the island and the mini monitor, while a game is in front.",
+            "Only for games: known ones, those in your list on the Gaming Mode page, those from Steam, Epic, Riot and Xbox folders, and full-screen programs that behave like one. Never for browsers, video players or other apps. Windows counts the frames itself; nothing is loaded into the game. Needs \"Always open with administrator permission\".",
+            &mut c.cfg.fps,
+        );
+        sep(ui);
         ui.add_enabled_ui(c.cfg.island, |ui| {
             check(
                 ui,
@@ -464,6 +472,14 @@ fn mini(ui: &mut Ui, cfg: &mut Config) {
                 "Leave this off to use the mini monitor as an in-game overlay (works with borderless / windowed fullscreen; exclusive fullscreen games draw over everything). Turn it on to hide it while something is fullscreen.",
                 &mut cfg.mini_hide_fullscreen,
             );
+            sep(ui);
+            check(
+                ui,
+                "Network speed and ping",
+                "Download, upload, and how fast the internet answers.",
+                "The ping is measured to Cloudflare's public address 1.1.1.1 every two seconds, only while the mini monitor is on screen. Your game's own server can be nearer or farther.",
+                &mut cfg.mini_net,
+            );
         });
     });
 }
@@ -514,6 +530,7 @@ fn dock(ui: &mut Ui, d: &mut config::DockCfg) {
                     ("Search", &mut d.search),
                     ("Background apps", &mut d.background),
                     ("Quick controls", &mut d.status),
+                    ("Language", &mut d.language),
                     ("Time", &mut d.time),
                     ("Date", &mut d.date),
                     ("Show desktop", &mut d.desktop),
@@ -552,6 +569,8 @@ fn dock(ui: &mut Ui, d: &mut config::DockCfg) {
 
     card(ui, "Dock animations", "How the dock moves.", |ui| {
         ui.add_enabled_ui(d.on, |ui| {
+            check(ui, "Window previews", "Point at an app to see its open windows.", "Live pictures of the app's windows, drawn by Windows itself, the same way its taskbar does it. Click one to go to it, or its X to close it. Games are never pictured.", &mut d.previews);
+            sep(ui);
             check(ui, "Magnify icons", "Icons grow under the pointer.", "The icons next to the pointer swell a little, so small ones are easier to hit.", &mut d.magnify);
             sep(ui);
             check(ui, "Genie animation", "Windows pour out of their icon and back into it.", "Plays when you open, restore or minimise a window from the dock. It uses the graphics card for that half second only, and stays off when animations are turned off in Windows.", &mut d.genie);

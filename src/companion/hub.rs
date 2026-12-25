@@ -95,9 +95,18 @@ pub enum HubAction {
     Volume(u8),
     Mute,
     MicMute,
+    /// Louder or quieter by this much (the wheel over the dock).
+    VolumeBy(i8),
     NextOutput,
+    /// The volume of each app.
+    MixOpen,
+    MixBack,
+    AppVolume(u64, u8),
+    AppMute(u64),
     Brightness(u8),
     Wifi,
+    /// Windows' settings for the cable.
+    Ethernet,
     Bluetooth,
     DarkMode,
     KeepAwake,
@@ -189,6 +198,51 @@ pub struct ClipRow {
     pub tex: Option<(TextureId, Vec2)>,
 }
 
+/// What the PC is connected with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Link {
+    /// Not looked yet.
+    #[default]
+    Unknown,
+    Nothing,
+    Cable,
+    /// Strength, 1..=4.
+    Wifi(u8),
+    /// Mobile data and the like.
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Net {
+    pub link: Link,
+    /// The internet can be reached.
+    pub online: bool,
+}
+
+impl Net {
+    pub fn text(self) -> &'static str {
+        match (self.link, self.online) {
+            (Link::Unknown, _) => "",
+            (Link::Nothing, _) => "Not connected",
+            (Link::Cable, true) => "Ethernet connected",
+            (Link::Cable, false) => "Ethernet, no internet",
+            (Link::Wifi(_), true) => "Wi-Fi connected",
+            (Link::Wifi(_), false) => "Wi-Fi, no internet",
+            (Link::Other, true) => "Connected",
+            (Link::Other, false) => "No internet",
+        }
+    }
+}
+
+/// An app that plays sound (or could at any moment).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppSound {
+    pub id: u64,
+    pub name: String,
+    pub volume: f32,
+    pub muted: bool,
+}
+
 /// Quick controls. `None` = this PC doesn't have it (or it isn't known yet).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Controls {
@@ -201,6 +255,9 @@ pub struct Controls {
     pub wifi: Option<bool>,
     /// The network it is connected to (may be empty).
     pub wifi_name: String,
+    pub net: Net,
+    /// Read while the volume mixer is open.
+    pub apps: Vec<AppSound>,
     pub bluetooth: Option<bool>,
     pub dark: bool,
     pub power_mode: String,
@@ -432,6 +489,8 @@ pub struct HubView<'a> {
     pub selected: usize,
     pub indexing: bool,
     pub calendar: Option<&'a Calendar>,
+    /// The volume mixer is open (inside Controls).
+    pub mixer: bool,
     pub wifi: &'a Wifi,
     pub wifi_form: &'a WifiForm,
     /// Short result message ("Copied", "Freed 120 MB" …).
@@ -455,6 +514,7 @@ impl Default for HubView<'_> {
             selected: 0,
             indexing: false,
             calendar: None,
+            mixer: false,
             wifi: &NONE.1,
             wifi_form: &NONE.2,
             note: None,

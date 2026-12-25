@@ -29,6 +29,8 @@ use crate::sys::power;
 
 pub enum CtlCmd {
     Watch(bool),
+    /// The volume mixer is on screen.
+    Mixer(bool),
     Do(HubAction),
 }
 
@@ -39,6 +41,8 @@ pub fn spawn(state: Arc<Mutex<Controls>>, notify: impl Fn() + Send + 'static, no
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         let mut open = false;
+        let mut mixer = false;
+        let mut names = super::mixer::Names::new();
         let mut tick = 0u32;
         loop {
             let first = if open {
@@ -60,20 +64,27 @@ pub fn spawn(state: Arc<Mutex<Controls>>, notify: impl Fn() + Send + 'static, no
                     (cmds.last(), &c),
                     (Some(CtlCmd::Do(HubAction::Volume(_))), CtlCmd::Do(HubAction::Volume(_)))
                         | (Some(CtlCmd::Do(HubAction::Brightness(_))), CtlCmd::Do(HubAction::Brightness(_)))
-                );
+                ) || matches!((cmds.last(), &c), (Some(CtlCmd::Do(HubAction::AppVolume(a, _))), CtlCmd::Do(HubAction::AppVolume(b, _))) if a == b);
                 if same {
                     cmds.pop();
                 }
                 cmds.push(c);
             }
             let (mut opened, mut acted, mut radio, mut plan) = (false, false, false, false);
+            let mut nudged = false;
             for c in cmds {
                 match c {
                     CtlCmd::Watch(on) => {
                         opened |= on && !open;
                         open = on;
                     }
+                    CtlCmd::Mixer(on) => {
+                        mixer = on;
+                        // Drawn with what is there: at once.
+                        acted = true;
+                    }
                     CtlCmd::Do(a) => {
+                        nudged |= matches!(a, HubAction::VolumeBy(_));
                         acted = true;
                         radio |= matches!(a, HubAction::Wifi | HubAction::Bluetooth);
                         plan |= a == HubAction::PowerMode;
@@ -83,13 +94,19 @@ pub fn spawn(state: Arc<Mutex<Controls>>, notify: impl Fn() + Send + 'static, no
                     }
                 }
             }
+            if nudged {
+                notify();
+            }
             if !open {
+                mixer = false;
                 continue;
             }
             tick = if opened { 0 } else { tick.wrapping_add(1) };
             let mut s = state.lock().map(|g| g.clone()).unwrap_or_default();
             let before = s.clone();
             read_audio(&mut s);
+            s.apps = if mixer { super::mixer::list(&mut names) } else { Vec::new() };
+            s.net = super::link::now();
             s.dark = !crate::sys::winutil::system_prefers_light();
             if opened || radio || (!acted && tick.is_multiple_of(3)) {
                 read_radios(&mut s);
@@ -134,6 +151,20 @@ fn act(a: HubAction, state: &Mutex<Controls>) -> Result<(), String> {
             let m = vol.GetMute().map_err(err("Volume"))?.as_bool();
             vol.SetMute(!m, null).map_err(err("Volume"))?;
         },
+        HubAction::VolumeBy(n) => unsafe {
+            let vol = endpoint(eRender, eMultimedia).map_err(err("Volume"))?;
+            let now = vol.GetMasterVolumeLevelScalar().map_err(err("Volume"))?;
+            let to = ((now * 100.0).round() + f32::from(n)).clamp(0.0, 100.0) / 100.0;
+            vol.SetMasterVolumeLevelScalar(to, null).map_err(err("Volume"))?;
+            if n > 0 {
+                let _ = vol.SetMute(false, null);
+            }
+            if let Ok(mut s) = state.lock() {
+                (s.volume, s.muted) = (Some(to), vol.GetMute().is_ok_and(|m| m.as_bool()));
+            }
+        },
+        HubAction::AppVolume(id, v) => super::mixer::set_volume(id, f32::from(v.min(100)) / 100.0).map_err(err("Volume"))?,
+        HubAction::AppMute(id) => super::mixer::toggle_mute(id).map_err(err("Volume"))?,
         HubAction::MicMute => unsafe {
             let mic = endpoint(eCapture, eCommunications).map_err(err("Microphone"))?;
             let m = mic.GetMute().map_err(err("Microphone"))?.as_bool();

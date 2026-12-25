@@ -70,11 +70,15 @@ pub struct DockCfg {
     pub background: bool,
     /// Quick controls, with the battery on laptops.
     pub status: bool,
+    /// The keyboard language (with more than one).
+    pub language: bool,
     pub time: bool,
     pub date: bool,
     pub desktop: bool,
     /// The plus: add apps and files.
     pub add: bool,
+    /// Live pictures of an app's windows above its icon.
+    pub previews: bool,
     /// Icons grow under the pointer.
     pub magnify: bool,
     /// Windows pour out of their icon and back into it.
@@ -108,10 +112,12 @@ impl Default for DockCfg {
             search: true,
             background: true,
             status: true,
+            language: true,
             time: true,
             date: true,
             desktop: true,
             add: true,
+            previews: true,
             magnify: true,
             genie: true,
             auto_hide: false,
@@ -149,6 +155,10 @@ pub struct Config {
     pub mini_x: i32,
     pub mini_y: i32,
     pub mini_hide_fullscreen: bool,
+    /// Network speed and ping in the mini monitor.
+    pub mini_net: bool,
+    /// Frames per second while a game is in front (island and mini monitor).
+    pub fps: bool,
     /// Optional path / URL used by the island's Claude button.
     pub claude_target: String,
     /// App buttons in the expanded island (in order, at most [`MAX_SHORTCUTS`]).
@@ -195,6 +205,8 @@ impl Default for Config {
             mini_x: 0,
             mini_y: 0,
             mini_hide_fullscreen: false,
+            mini_net: true,
+            fps: true,
             claude_target: String::new(),
             shortcuts: default_shortcuts(),
             power_button: true,

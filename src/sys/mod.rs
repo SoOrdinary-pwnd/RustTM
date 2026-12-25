@@ -3,6 +3,7 @@ pub mod signin_task;
 pub mod dns;
 pub mod fileinfo;
 pub mod exeinfo;
+pub mod fps;
 pub mod gamewin;
 pub mod gpumem;
 pub mod instance;

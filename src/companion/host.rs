@@ -83,6 +83,7 @@ const TRAY_ID: u32 = 1;
 static CMD_MSG: AtomicU32 = AtomicU32::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static SHELL_HOOK: AtomicU32 = AtomicU32::new(0);
+static FPS_MSG: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -332,6 +333,9 @@ struct App {
     topmost_at: Instant,
     /// The fullscreen app in front, and whether it behaves like a game.
     game: Option<GameTrack>,
+    /// Whether the program in front is a game.
+    judged: Option<(u32, crate::gaming::Verdict)>,
+    fps: crate::sys::fps::Remote,
     /// `settings.toml` (the main app's theme) as last read, and when it was last checked.
     theme_mtime: Option<std::time::SystemTime>,
     theme_at: Instant,
@@ -711,6 +715,29 @@ impl App {
         }
     }
 
+    fn mini_h(&self) -> f32 {
+        mini::H + if self.cfg.mini_net { mini::NET_H } else { 0.0 }
+    }
+
+    /// The game being played, for the FPS. `heavy`: a full-screen program that works the PC hard.
+    fn fps_game(&mut self, heavy: Option<u32>) -> Option<u32> {
+        use crate::gaming::{Verdict, verdict};
+        if !self.cfg.fps || self.island.is_none() && self.mini.is_none() {
+            return None;
+        }
+        let pid = crate::sys::winutil::foreground_pid()?;
+        if self.judged.is_none_or(|j| j.0 != pid) {
+            let g = crate::settings::Settings::load().gaming;
+            let v = super::wins::exe_of(pid).map_or(Verdict::Never, |p| verdict(&p, &g.games, &g.never_auto));
+            self.judged = Some((pid, v));
+        }
+        match self.judged?.1 {
+            Verdict::Game => Some(pid),
+            Verdict::Perhaps => heavy.filter(|h| *h == pid),
+            Verdict::Never => None,
+        }
+    }
+
     /// Where the mini monitor goes (physical pixels) and its scale.
     fn mini_place(&self) -> (i32, i32, f32) {
         let margin = 16.0;
@@ -722,7 +749,7 @@ impl App {
         };
         let scale = monitor_scale(mon);
         let (_, wa) = monitor_info(mon);
-        let (w, h) = ((mini::W * scale).round() as i32, (mini::H * scale).round() as i32);
+        let (w, h) = ((mini::W * scale).round() as i32, (self.mini_h() * scale).round() as i32);
         let m = (margin * scale).round() as i32;
         let (x, y) = match self.cfg.mini_corner {
             MiniCorner::TopLeft => (wa.left + m, wa.top + m),
@@ -739,7 +766,7 @@ impl App {
 
     fn create_mini(&mut self) {
         let (x, y, scale) = self.mini_place();
-        self.mini = Surface::new(SURFACE_CLASS, w!("RustTM Mini Monitor"), (x, y), vec2(mini::W, mini::H), scale);
+        self.mini = Surface::new(SURFACE_CLASS, w!("RustTM Mini Monitor"), (x, y), vec2(mini::W, self.mini_h()), scale);
         self.mini_fs_hidden = false;
         self.mini_passage = Some(Passage::begin(false));
         if let Some(s) = self.mini.as_mut() {
@@ -751,8 +778,9 @@ impl App {
 
     fn place_mini(&mut self) {
         let (x, y, scale) = self.mini_place();
-        let same_scale = self.mini.as_ref().is_some_and(|m| (m.scale - scale).abs() < 0.01);
-        if !same_scale {
+        let h = (self.mini_h() * scale).round() as i32;
+        let same = self.mini.as_ref().is_some_and(|m| (m.scale - scale).abs() < 0.01 && m.size.1 == h);
+        if !same {
             self.mini = None;
             self.create_mini();
         } else if let Some(m) = self.mini.as_mut()
@@ -1175,6 +1203,9 @@ impl App {
     }
 
     fn hub_news(&mut self) -> Vec<Op> {
+        if let Some(d) = self.dock.as_mut() {
+            d.show_volume(self.hub.volume());
+        }
         self.redraw_island();
         vec![Op::Hub(self.hub.results())]
     }
@@ -1479,10 +1510,21 @@ impl App {
         }
         self.check_reminders();
         self.check_theme_file();
-        let stats = self.shared.stats.lock().map(|g| g.clone()).unwrap_or_default();
         let fs_pid = crate::sys::gamewin::fullscreen_foreground();
         let fs = fs_pid.is_some();
-        let game = self.cfg.stay_over_games && fs_pid.is_some_and(|pid| self.track_game(pid, stats.gpu));
+        let gpu = self.shared.stats.lock().ok().and_then(|g| g.gpu);
+        let heavy = fs_pid.is_some_and(|pid| self.track_game(pid, gpu));
+        let game = self.cfg.stay_over_games && heavy;
+        let played = self.fps_game(fs_pid.filter(|_| heavy));
+        self.fps.follow(self.host, played);
+        let net = (self.cfg.mini_net && self.mini.as_ref().is_some_and(|m| m.shown)).then(super::traffic::look);
+        let stats = match self.shared.stats.lock() {
+            Ok(mut g) => {
+                (g.fps, g.net) = (self.fps.fps(), net);
+                g.clone()
+            }
+            Err(_) => Default::default(),
+        };
         if !fs {
             self.game = None;
         }
@@ -2272,6 +2314,7 @@ fn dock_menu(hit: Option<Hit>) {
         Some(Hit::Start) => Some("Remove the Start button"),
         Some(Hit::Search) => Some("Remove the search button"),
         Some(Hit::Background) => Some("Remove the background apps arrow"),
+        Some(Hit::Lang) => Some("Remove the keyboard language"),
         Some(Hit::Status) => Some("Remove quick controls"),
         Some(Hit::Clock) => Some("Remove the date and time"),
         Some(Hit::Desktop) => Some("Remove Show desktop"),
@@ -2437,6 +2480,7 @@ fn dock_menu(hit: Option<Hit>) {
                     Some(Hit::Start) => c.start = false,
                     Some(Hit::Search) => c.search = false,
                     Some(Hit::Background) => c.background = false,
+                    Some(Hit::Lang) => c.language = false,
                     Some(Hit::Status) => c.status = false,
                     Some(Hit::Clock) => (c.time, c.date) = (false, false),
                     Some(Hit::Desktop) => c.desktop = false,
@@ -2646,6 +2690,10 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             return LRESULT(0);
         }
+        m if m != 0 && m == FPS_MSG.load(Ordering::Relaxed) => {
+            with_app(|a| a.fps.told(wp.0, lp.0 as u32));
+            return LRESULT(0);
+        }
         m if m != 0 && m == SHELL_HOOK.load(Ordering::Relaxed) => {
             with_app(|a| {
                 if let Some(d) = a.dock.as_mut() {
@@ -2718,7 +2766,12 @@ unsafe extern "system" fn surface_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         WM_MOUSEWHEEL => {
             let delta = (wp.0 >> 16) as u16 as i16 as i32;
             with_app(|a| match a.dock.as_mut() {
-                Some(d) if d.owns(hwnd) => d.wheel(delta as f32),
+                Some(d) if d.owns(hwnd) => match d.wheel_volume(delta as f32) {
+                    Some(n) => {
+                        a.hub.act(super::hub::HubAction::VolumeBy(n));
+                    }
+                    None => d.wheel(delta as f32),
+                },
                 _ => a.wheel(delta),
             });
             return LRESULT(0);
@@ -2856,6 +2909,7 @@ pub fn run() {
     let cmd_msg = message_id();
     CMD_MSG.store(cmd_msg, Ordering::Relaxed);
     SHELL_HOOK.store(unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) }, Ordering::Relaxed);
+    FPS_MSG.store(crate::sys::fps::message_id(), Ordering::Relaxed);
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
     unsafe {
         // RustTM may run elevated while we don't (or the other way round): let its commands in.
@@ -2911,6 +2965,8 @@ pub fn run() {
         tip_at: Instant::now(),
         topmost_at: Instant::now(),
         game: None,
+        judged: None,
+        fps: crate::sys::fps::Remote::new(),
         theme_mtime: None,
         theme_at: Instant::now(),
         hub,

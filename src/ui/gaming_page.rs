@@ -33,6 +33,8 @@ pub struct State {
     plans: Arc<Mutex<Option<Vec<PowerPlan>>>>,
     plans_at: Option<Instant>,
     plans_for_active: Option<Option<u32>>,
+    /// Counts the game's frames; the game, and `None` when that isn't possible.
+    fps: Option<(u32, Option<crate::sys::fps::Counter>)>,
     overlay_fx: OverlayFx,
     overlay_fx_at: Option<Instant>,
     overlay_monitor: Option<RECT>,
@@ -151,6 +153,16 @@ struct Stat {
 fn overlay_stats(app: &RustTm, s: &Snapshot) -> Vec<Stat> {
     let o = &app.settings.gaming.overlay;
     let mut v = Vec::new();
+    let quiet = Color32::from_gray(170);
+    if let Some((_, Some(c))) = &app.gaming_ui.fps {
+        let value = c.read().map_or("  –".to_string(), |f| format!("{f:>3.0}"));
+        v.push(Stat { key: "FPS", value, color: Color32::from_gray(235), extra: None });
+    }
+    if o.show_net {
+        let t = crate::companion::traffic::look();
+        let speed = format!("↓{} ↑{}", crate::companion::traffic::speed(t.down), crate::companion::traffic::speed(t.up));
+        v.push(Stat { key: "PING", value: t.ping.map_or("– ms".into(), |m| format!("{m} ms")), color: Color32::from_gray(235), extra: Some((speed, quiet)) });
+    }
     if o.show_cpu {
         v.push(Stat { key: "CPU", value: format!("{:>3.0}%", s.cpu.total), color: load_color(s.cpu.total), extra: None });
     }
@@ -192,14 +204,35 @@ fn overlay_stats(app: &RustTm, s: &Snapshot) -> Vec<Stat> {
     v
 }
 
+/// Count the frames of the game Gaming Mode is on for. Gaming Mode can be turned on by hand for
+/// any program: one that is no game gets no FPS.
+fn follow_fps(app: &mut RustTm, s: &Snapshot, on: bool) {
+    let g = &app.settings.gaming;
+    let pid = app.gaming.active.as_ref().map(|a| a.pid).filter(|_| on);
+    if app.gaming_ui.fps.as_ref().map(|f| f.0) == pid {
+        return;
+    }
+    app.gaming_ui.fps = pid.map(|pid| {
+        let path = s.procs.iter().find(|p| p.pid == pid).map(|p| p.exe.as_ref().map_or(p.name.clone(), |e| e.display().to_string())).unwrap_or_default();
+        let game = crate::gaming::verdict(&path, &g.games, &g.never_auto) != crate::gaming::Verdict::Never;
+        let c = if game { crate::sys::fps::Counter::start("RustTM FPS") } else { None };
+        if let Some(c) = &c {
+            c.watch(pid);
+        }
+        (pid, c)
+    });
+}
+
 fn draw_overlay(app: &mut RustTm, ctx: &egui::Context) {
     if app.gaming.active.is_none() || !app.settings.gaming.show_overlay {
         app.gaming_ui.overlay_fx.reset();
+        app.gaming_ui.fps = None;
         app.gaming_ui.overlay_monitor = None;
         return;
     }
     let Some(s) = app.snap.clone() else { return };
     let o = app.settings.gaming.overlay.clone();
+    follow_fps(app, &s, o.show_fps);
     let stats = overlay_stats(app, &s);
     let clock = o.show_clock.then(gamewin::local_hm);
     let game_name = app.gaming.active.as_ref().map(|a| a.name.trim_end_matches(".exe").to_string()).unwrap_or_default();
@@ -800,7 +833,9 @@ fn overlay_card(app: &mut RustTm, ui: &mut Ui) -> bool {
             });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-                let items: [(&mut bool, &str, &str); 7] = [
+                let items: [(&mut bool, &str, &str); 9] = [
+                    (&mut o.show_fps, "FPS", "Frames per second of the game. Needs RustTM to run as administrator; never shown for apps that aren't games."),
+                    (&mut o.show_net, "Ping & network", "How fast the internet answers (measured to Cloudflare's 1.1.1.1), download and upload speed."),
                     (&mut o.show_cpu, "CPU", "Total CPU usage of the PC."),
                     (&mut o.show_gpu, "GPU", "How busy the graphics card is."),
                     (&mut o.show_gpu_temp, "GPU temperature", "Graphics card temperature (NVIDIA cards)."),

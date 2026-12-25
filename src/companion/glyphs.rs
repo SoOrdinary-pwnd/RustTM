@@ -19,6 +19,7 @@ pub enum G {
     Sun,
     Moon,
     Wifi,
+    Ethernet,
     Bluetooth,
     Cup,
     Bolt,
@@ -111,7 +112,6 @@ impl Pen<'_> {
     }
 }
 
-/// Draw `g` centred on `c`, `size` points wide.
 /// The Wi-Fi icon with its arcs lit up to `level` (0..=4); the rest is drawn in `rest`.
 pub fn wifi(p: &Painter, c: Pos2, size: f32, level: u8, col: Color32, rest: Color32) {
     let k = size / 24.0;
@@ -122,6 +122,7 @@ pub fn wifi(p: &Painter, c: Pos2, size: f32, level: u8, col: Color32, rest: Colo
     pen(if level > 0 { col } else { rest }).dot(12.0, 18.5, 1.6);
 }
 
+/// Draw `g` centred on `c`, `size` points wide.
 pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
     let k = size / 24.0;
     let w = (1.9 * k).max(1.2);
@@ -206,6 +207,13 @@ pub fn draw(p: &Painter, c: Pos2, size: f32, col: Color32, g: G) {
                 d.arc(12.0, 19.0, r, -135.0, -45.0);
             }
             d.dot(12.0, 18.5, 1.6);
+        }
+        G::Ethernet => {
+            // A screen with a cable running up beside it to its plug.
+            d.line(&[(15.5, 4.5), (2.5, 4.5), (2.5, 15.5), (15.5, 15.5)]);
+            d.line(&[(9.0, 15.5), (9.0, 20.0)]);
+            d.line(&[(5.5, 20.0), (19.5, 20.0), (19.5, 11.5)]);
+            d.rect(16.5, 4.5, 22.5, 11.5, 1.2);
         }
         G::Bluetooth => d.line(&[(6.5, 7.5), (17.0, 16.5), (12.0, 21.0), (12.0, 3.0), (17.0, 7.5), (6.5, 16.5)]),
         G::Cup => {

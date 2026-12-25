@@ -28,15 +28,18 @@ use super::config::{self, Config, DockCfg, MAX_PINS, Shortcut};
 use super::drop::{self, Landing};
 use super::dock_ui::{self, Battery, DockUi, Hit, Icon, Item, ListHit, ListUi, ListView, Row};
 use super::genie::{self, Genie};
+use super::lang::{self, Lang};
+use super::preview::{self, Preview};
+use super::preview_ui;
 use super::glass::Glass;
-use super::hub::TaskRow;
+use super::hub::{Net, TaskRow};
 use super::start::{self, StartData};
 use super::start_ui::{self, StartUi, Tile};
 use super::state::{Clock, fmt_gb, track_key};
 use super::surface::{Surface, monitor_info, monitor_scale};
 use super::tasks::{self, TaskCmd};
 use super::wins::{self, Known, Win};
-use super::{apps, index};
+use super::{apps, index, link};
 use crate::sys::taskbar;
 use crate::sys::winkey::{self, WinKey};
 
@@ -175,6 +178,23 @@ pub struct Dock {
     /// Icons were shown that nothing needs any more.
     pub prune: bool,
     battery: Option<Battery>,
+    net: Net,
+    lang: Option<Lang>,
+    /// The language was just switched: look often until then.
+    lang_until: Option<Instant>,
+    lang_at: Instant,
+    /// Volume set with the wheel, to show for a moment; when it was last turned.
+    volume: Option<(u8, bool)>,
+    turned: Option<Instant>,
+    /// Turns of the wheel too small to count yet.
+    wheel: f32,
+    preview: Option<Preview>,
+    /// The app the pointer is on, and since when.
+    on_app: Option<(u64, Instant)>,
+    preview_at: Option<Instant>,
+    /// A menu is open.
+    quiet: bool,
+    class: PCWSTR,
     topmost_at: Instant,
 }
 
@@ -186,6 +206,9 @@ pub const WM_APPEARED: u32 = WM_APP + 22;
 pub const WM_DRAG: u32 = WM_APP + 23;
 /// The Windows key was tapped.
 pub const WM_WINKEY: u32 = WM_APP + 24;
+
+/// How long the volume stays above the quick controls.
+const VOLUME_SHOWN: Duration = Duration::from_millis(1400);
 
 fn battery() -> Option<Battery> {
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -318,6 +341,18 @@ impl Dock {
             win_key: None,
             prune: false,
             battery: battery(),
+            net: link::now(),
+            lang: lang::now(None),
+            lang_until: None,
+            lang_at: Instant::now(),
+            volume: None,
+            turned: None,
+            wheel: 0.0,
+            preview: None,
+            on_app: None,
+            preview_at: None,
+            quiet: false,
+            class,
             topmost_at: Instant::now(),
         };
         if taskbar::hide().is_err() {
@@ -447,6 +482,7 @@ impl Dock {
     /// Look at the open windows again.
     fn refresh(&mut self) {
         self.refresh_at = None;
+        self.read_lang();
         let old = std::mem::take(&mut self.wins);
         self.wins = self.known.list();
         for w in old.iter().filter(|o| !self.wins.iter().any(|w| w.hwnd == o.hwnd)) {
@@ -511,6 +547,7 @@ impl Dock {
                 l.s.request(Instant::now());
             }
         }
+        self.fill_preview();
         self.s.request(Instant::now());
     }
 
@@ -741,7 +778,9 @@ impl Dock {
         let gone = (self.leaving && !self.s.shown).then(Instant::now);
         let look = (self.genie.is_some() && !self.fullscreen && !self.leaving).then_some(self.look_at);
         let uac = (!self.fullscreen && !self.leaving).then_some(self.uac_at);
-        [self.s.due, list, start, look, uac, self.refresh_at, self.poll_at, self.out_until, gone].into_iter().flatten().min()
+        let preview = self.preview.as_ref().and_then(|p| p.s.due);
+        let shown = self.turned.map(|t| t + VOLUME_SHOWN);
+        [self.s.due, preview, self.preview_at, self.lang_until.map(|_| self.lang_at), shown, list, start, look, uac, self.refresh_at, self.poll_at, self.out_until, gone].into_iter().flatten().min()
     }
 
     fn visible(&self) -> bool {
@@ -818,8 +857,27 @@ impl Dock {
                 }
             }
         }
+        if self.turned.is_some_and(|t| t + VOLUME_SHOWN <= soon) {
+            (self.turned, self.volume) = (None, None);
+            self.s.request(now);
+        }
+        if let Some(end) = self.lang_until
+            && self.lang_at <= soon
+        {
+            self.lang_at = now + Duration::from_millis(100);
+            if now >= end {
+                self.lang_until = None;
+            }
+            self.read_lang();
+        }
         if self.s.due.is_some_and(|d| d <= soon) {
             self.paint(at, &mut next, cfg, h24, clock, icons, tx, &mut asks);
+        }
+        if self.preview_at.is_some_and(|t| t <= soon) {
+            self.follow_preview();
+        }
+        if self.preview.as_ref().is_some_and(|p| p.s.due.is_some_and(|d| d <= soon)) {
+            self.paint_preview(at, &mut next, icons, tx);
         }
         if self.list.as_ref().is_some_and(|l| l.s.due.is_some_and(|d| d <= soon)) {
             self.paint_list(at, &mut next, icons, tx);
@@ -864,6 +922,10 @@ impl Dock {
             add: c.add && self.cfg.pins.as_ref().is_none_or(|p| p.len() < MAX_PINS),
             drop: self.drag,
             battery: self.battery,
+            net: self.net,
+            lang: self.lang.as_ref().filter(|_| c.language).map(|l| (l.short.as_str(), l.name.as_str())),
+            volume: self.volume,
+            previews: c.previews,
             size: self.size(),
             magnify: c.magnify,
             blurred: self.glass.is_some(),
@@ -904,6 +966,14 @@ impl Dock {
         }
         let click = out.click;
         self.out = out;
+        let app = match self.out.hover {
+            Some(Hit::App(k)) => Some(k),
+            _ => None,
+        };
+        if app != self.on_app.map(|a| a.0) {
+            self.on_app = app.map(|k| (k, Instant::now()));
+            self.preview_at.get_or_insert(Instant::now());
+        }
         if let Some(h) = click {
             asks.extend(self.click(h));
         }
@@ -963,6 +1033,7 @@ impl Dock {
     // ---------------- clicks ----------------
 
     fn click(&mut self, h: Hit) -> Option<Ask> {
+        self.close_preview();
         if self.list.as_ref().is_some_and(|l| l.shown) {
             let again = self.list.as_ref().is_some_and(|l| l.from == h);
             self.close_list();
@@ -989,6 +1060,12 @@ impl Dock {
             Hit::Start => win_key(self.host, None),
             Hit::Desktop => win_key(self.host, Some(b'D' as u16)),
             Hit::Search => return Some(Ask::Search),
+            Hit::Lang => {
+                // Windows' own shortcut: it works for every kind of window.
+                win_key(self.host, Some(0x20));
+                self.lang_until = Some(Instant::now() + Duration::from_millis(1500));
+                self.lang_at = Instant::now() + Duration::from_millis(60);
+            }
             Hit::Status => return Some(Ask::Controls),
             Hit::Clock => return Some(Ask::Calendar),
             Hit::Background | Hit::Add => {
@@ -1079,6 +1156,7 @@ impl Dock {
     // ---------------- the list above the dock ----------------
 
     fn open_list(&mut self, from: Hit, app: Option<(u64, Vec<isize>)>) {
+        self.close_preview();
         self.list = None;
         let k = self.s.scale;
         let (_, r) = match self.out.hits.iter().find(|h| h.0 == from) {
@@ -1155,6 +1233,7 @@ impl Dock {
     }
 
     fn open_start(&mut self) {
+        self.close_preview();
         self.start = None;
         let k = self.s.scale;
         let (w, h) = ((start_ui::W * k).round() as i32, (start_ui::H * k).round() as i32);
@@ -1603,6 +1682,179 @@ impl Dock {
         self.fill_list();
     }
 
+    fn read_lang(&mut self) {
+        let l = lang::now(self.lang.as_ref());
+        if l != self.lang {
+            self.lang = l;
+            self.s.request(Instant::now());
+        }
+    }
+
+    // ---------------- window previews ----------------
+
+    /// The windows of an app, for its preview. Empty for a permission prompt.
+    fn preview_of(&self, key: u64) -> Vec<preview::Info> {
+        let Some((_, _, target, w)) = self.groups().into_iter().find(|g| g.0 == key) else { return Vec::new() };
+        if wins::is_uac(&target) {
+            return Vec::new();
+        }
+        w.iter()
+            .filter_map(|h| self.wins.iter().find(|w| w.hwnd == *h))
+            .map(|w| preview::Info { hwnd: w.hwnd, title: w.title.clone(), game: is_game(&w.key) })
+            .collect()
+    }
+
+    /// Open, move or close the previews, depending on where the pointer is.
+    fn follow_preview(&mut self) {
+        self.preview_at = None;
+        let now = Instant::now();
+        let may = self.cfg.previews && !self.quiet && !self.leaving && !self.fullscreen && self.drag.is_none() && self.list.is_none() && self.start.is_none();
+        let open = self.preview.as_ref().filter(|p| p.shown).map(|p| p.key);
+        let mut wait = None;
+        match self.on_app.filter(|_| may && self.out.over) {
+            Some((k, _)) if open == Some(k) => {
+                if let Some(p) = &mut self.preview {
+                    p.going = None;
+                }
+            }
+            Some((k, since)) => {
+                // The first one takes a moment; from then on they follow the pointer.
+                let due = since + Duration::from_millis(if open.is_some() { 70 } else { 420 });
+                if now >= due {
+                    let list = self.preview_of(k);
+                    if list.is_empty() {
+                        self.close_preview();
+                    } else {
+                        self.open_preview(k, list);
+                    }
+                } else {
+                    wait = Some(due);
+                }
+            }
+            None if open.is_some() => {
+                let mut c = POINT::default();
+                let _ = unsafe { GetCursorPos(&mut c) };
+                let floor = self.s.pos.1 + (self.out.bar.center().y * self.s.scale) as i32;
+                if let Some(p) = &mut self.preview {
+                    if may && p.holds(c.x, c.y, floor) {
+                        p.going = None;
+                    } else if !may || p.going.is_some_and(|t| t <= now) {
+                        p.close();
+                    } else {
+                        p.going.get_or_insert(now + Duration::from_millis(220));
+                    }
+                }
+            }
+            None => {}
+        }
+        // Look again soon for as long as there is something to follow.
+        if self.preview.as_ref().is_some_and(|p| p.shown) {
+            wait = Some(wait.map_or(now + Duration::from_millis(50), |w: Instant| w.min(now + Duration::from_millis(50))));
+        }
+        self.preview_at = wait;
+    }
+
+    fn open_preview(&mut self, key: u64, list: Vec<preview::Info>) {
+        let Some((_, r)) = self.out.hits.iter().find(|h| h.0 == Hit::App(key)).copied() else { return };
+        if self.preview.is_none() {
+            self.preview = Preview::new(self.class, self.s.scale, self.s.min_gap);
+        }
+        let k = self.s.scale;
+        let centre = self.s.pos.0 + (r.center().x * k) as i32;
+        // Above the icons at their largest.
+        let grown = if self.cfg.magnify { self.size() * dock_ui::GROW } else { 0.0 };
+        let bottom = self.s.pos.1 + ((self.out.bar.min.y - 6.0 - grown * 0.8) * k) as i32;
+        let (left, right) = (self.screen.left, self.screen.right);
+        if let Some(p) = &mut self.preview {
+            p.show(key, list, centre, bottom, left, right);
+        }
+    }
+
+    /// Windows came, went or changed their title.
+    fn fill_preview(&mut self) {
+        let Some(k) = self.preview.as_ref().filter(|p| p.shown).map(|p| p.key) else { return };
+        let list = self.preview_of(k);
+        if list.is_empty() {
+            self.close_preview();
+        } else if self.out.hits.iter().any(|h| h.0 == Hit::App(k)) {
+            self.open_preview(k, list);
+        }
+    }
+
+    fn close_preview(&mut self) {
+        // Not again before the pointer has been elsewhere.
+        if let Some(a) = &mut self.on_app {
+            a.1 = Instant::now() + Duration::from_secs(3600);
+        }
+        if let Some(p) = &mut self.preview {
+            p.close();
+        }
+    }
+
+    fn paint_preview(&mut self, at: Instant, next: &mut impl FnMut() -> Instant, icons: &Icons, tx: &Sender<String>) {
+        let Some(p) = &mut self.preview else { return };
+        for c in p.cards.iter_mut().filter(|c| c.shape.is_none() && c.tex.is_none()) {
+            let Some(t) = self.wins.iter().find(|w| w.hwnd == c.hwnd).map(|w| w.target.clone()) else { continue };
+            if let Some(h) = p.tex.get(&t) {
+                c.tex = Some(h.id());
+                continue;
+            }
+            let Ok(mut all) = icons.lock() else { continue };
+            match all.get(&t) {
+                Some(Some(img)) => {
+                    let (w, h, rgba) = &**img;
+                    let px = (40.0 * p.s.scale).round() as usize;
+                    let h = p.s.ctx.load_texture("dock-preview", super::host::to_image(*w, *h, rgba, px), TextureOptions::LINEAR);
+                    c.tex = Some(h.id());
+                    p.tex.insert(t, h);
+                }
+                Some(None) => {}
+                None => {
+                    all.insert(t.clone(), None);
+                    let _ = tx.send(t);
+                }
+            }
+        }
+        let key = p.key;
+        let (click, gone) = p.paint(at, next);
+        if gone {
+            self.preview = None;
+            return;
+        }
+        match click {
+            Some(preview_ui::Hit::Open(w)) => {
+                self.close_preview();
+                self.bring_up(w, Hit::App(key));
+            }
+            Some(preview_ui::Hit::Close(w)) => self.close_window(w),
+            None => {}
+        }
+    }
+
+    /// The volume after a turn of the wheel.
+    pub fn show_volume(&mut self, v: Option<(u8, bool)>) {
+        if self.turned.is_some() && v != self.volume {
+            self.volume = v;
+            self.s.request(Instant::now());
+        }
+    }
+
+    /// Turned over the quick controls: how much louder.
+    pub fn wheel_volume(&mut self, delta: f32) -> Option<i8> {
+        if self.start.is_some() || self.list.is_some() || self.out.hover != Some(Hit::Status) {
+            return None;
+        }
+        // One notch is 2 %, like over the speaker in Windows' taskbar. Touchpads send less at a time.
+        self.wheel += delta / 60.0;
+        let n = self.wheel.trunc();
+        self.wheel -= n;
+        if n == 0.0 {
+            return None;
+        }
+        self.turned = Some(Instant::now());
+        Some(n.clamp(-50.0, 50.0) as i8)
+    }
+
     pub fn wheel(&mut self, delta: f32) {
         if let Some(s) = &mut self.start {
             s.ui.wheel(delta / 120.0 * 92.0);
@@ -1642,9 +1894,9 @@ impl Dock {
 
     /// Every second.
     pub fn second(&mut self, fullscreen: bool) {
-        let b = battery();
-        if b != self.battery {
-            self.battery = b;
+        let (b, n) = (battery(), link::now());
+        if b != self.battery || n != self.net {
+            (self.battery, self.net) = (b, n);
             self.s.request(Instant::now());
         }
         self.set_fullscreen(fullscreen);
@@ -1681,6 +1933,7 @@ impl Dock {
             if on {
                 self.close_list();
                 self.close_start();
+                self.preview = None;
             } else if self.start.is_none() {
                 // Windows silently drops a listener that was too slow, which a heavy game can
                 // cause: start afresh after one.
@@ -1749,7 +2002,7 @@ impl Dock {
     }
 
     pub fn owns(&self, w: HWND) -> bool {
-        w == self.s.hwnd || w == self.sensor || self.start.as_ref().is_some_and(|l| l.s.hwnd == w) || self.list.as_ref().is_some_and(|l| l.s.hwnd == w)
+        w == self.s.hwnd || w == self.sensor || self.preview.as_ref().is_some_and(|p| p.s.hwnd == w) || self.start.as_ref().is_some_and(|l| l.s.hwnd == w) || self.list.as_ref().is_some_and(|l| l.s.hwnd == w)
     }
 
     /// Mouse messages of the dock's windows.
@@ -1773,6 +2026,16 @@ impl Dock {
                         return Some(Ask::StartItem(id));
                     }
                 }
+                _ => {}
+            }
+            return None;
+        }
+        if let Some(p) = self.preview.as_mut().filter(|p| p.s.hwnd == w) {
+            match msg {
+                WM_MOUSEMOVE => p.s.mouse_move(x, y),
+                WM_LBUTTONDOWN => p.s.mouse_button(x, y, PointerButton::Primary, true),
+                WM_LBUTTONUP => p.s.mouse_button(x, y, PointerButton::Primary, false),
+                LEAVE => p.s.mouse_leave(),
                 _ => {}
             }
             return None;
@@ -1809,6 +2072,10 @@ impl Dock {
 
     /// While a menu is open: no name above the icon.
     pub fn quiet(&mut self, on: bool) {
+        self.quiet = on;
+        if on {
+            self.close_preview();
+        }
         self.ui.quiet = on;
         self.wake();
     }
@@ -1838,6 +2105,7 @@ impl Dock {
 
     pub fn begin_leave(&mut self) {
         self.leaving = true;
+        self.preview = None;
         self.listen();
         self.close_list();
         self.close_start();
@@ -1931,7 +2199,7 @@ fn near_close(p: POINT, r: &RECT, scale: f32) -> bool {
 
 /// Games are never touched or photographed: some watch closely for that.
 fn is_game(key: &str) -> bool {
-    ["\\steamapps\\common\\", "\\riot games\\", "\\epic games\\", "\\xboxgames\\", "\\call of duty", "\\fivem", "\\redm", "\\rockstar games\\"].iter().any(|g| key.contains(g))
+    crate::gaming::in_game_folder(key)
 }
 
 pub struct AppInfo {

@@ -424,11 +424,21 @@ fn stat_chip_width(p: &Painter, label: &str, value: f32) -> f32 {
     l.size().x + 4.0 + v.size().x
 }
 
+/// "FPS 144" in the closed island, and its width.
+fn fps_chip(p: &Painter, fps: f32) -> ([std::sync::Arc<egui::Galley>; 2], f32) {
+    let g = [line(p, "FPS", semibold(10.5), faint()), line(p, &format!("{fps:.0}"), semibold(12.5), fg())];
+    let w = g[0].size().x + 4.0 + g[1].size().x;
+    (g, w)
+}
+
 fn right_cluster_width(p: &Painter, v: &View) -> f32 {
     let mut w = 0.0;
     let mut parts = 0;
     if v.cfg.stats {
         w += stat_chip_width(p, "CPU", v.stats.cpu) + 10.0 + stat_chip_width(p, "GPU", v.stats.gpu.unwrap_or(0.0));
+        if let Some(f) = v.stats.fps {
+            w += 10.0 + fps_chip(p, f).1;
+        }
         parts += 1;
     }
     if let Some(wx) = v.weather.filter(|_| v.cfg.weather) {
@@ -474,6 +484,7 @@ enum VBlock {
     Date,
     Divider,
     Weather,
+    Fps,
     Gauge(usize),
     Gap(f32),
 }
@@ -489,6 +500,7 @@ fn vblock_height(b: VBlock, v: &View) -> f32 {
         VBlock::Date => 18.0,
         VBlock::Divider => 17.0,
         VBlock::Weather => 34.0,
+        VBlock::Fps => 27.0,
         VBlock::Gauge(_) => VC_GAUGE + 13.0,
         VBlock::Gap(h) => h,
     }
@@ -515,6 +527,10 @@ fn vertical_blocks(v: &View) -> Vec<VBlock> {
         b.push(VBlock::Gauge(0));
         b.push(VBlock::Gap(6.0));
         b.push(VBlock::Gauge(1));
+        if v.stats.fps.is_some() {
+            b.push(VBlock::Gap(6.0));
+            b.push(VBlock::Fps);
+        }
     }
     b
 }
@@ -975,7 +991,11 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
             if let Some(val) = st.pages.slider_value(id, q) {
                 st.pages.held = Some((id, val, now));
                 let pc = (val * 100.0).round() as u8;
-                let a = Action::Hub(if id == SliderId::Volume { HubAction::Volume(pc) } else { HubAction::Brightness(pc) });
+                let a = Action::Hub(match id {
+                    SliderId::Volume => HubAction::Volume(pc),
+                    SliderId::Brightness => HubAction::Brightness(pc),
+                    SliderId::App(app) => HubAction::AppVolume(app, pc),
+                });
                 if out.actions.last() != Some(&a) {
                     out.actions.push(a);
                 }
@@ -1188,6 +1208,13 @@ fn draw_right_cluster(p: &Painter, mut x: f32, cy: f32, v: &View) {
             p.galley(pos2(x, cy - vg.size().y / 2.0), vg.clone(), fg());
             x += vg.size().x;
         }
+        if let Some(f) = v.stats.fps {
+            let ([l, n], w) = fps_chip(p, f);
+            x += 10.0;
+            p.galley(pos2(x, cy - l.size().y / 2.0 + 0.5), l, fg());
+            p.galley(pos2(x + w - n.size().x, cy - n.size().y / 2.0), n, fg());
+            x += w;
+        }
     }
     if let Some(wx) = v.weather.filter(|_| v.cfg.weather) {
         sep(p, &mut x, &mut first);
@@ -1262,6 +1289,12 @@ fn draw_collapsed_vertical(p: &Painter, r: Rect, v: &View) {
                 let ng = line(p, &num, semibold(if num.len() > 2 { 9.5 } else { 11.0 }), fg());
                 p.galley(pos2(snap(c.x - ng.size().x / 2.0, ppp), snap(c.y - ng.size().y / 2.0, ppp)), ng, fg());
                 centred(line(p, label, semibold(9.0), faint()), y + VC_GAUGE + 1.0);
+            }
+            VBlock::Fps => {
+                if let Some(f) = v.stats.fps {
+                    centred(line(p, &format!("{f:.0}"), semibold(13.0), fg()), y - 2.0);
+                    centred(line(p, "FPS", semibold(9.0), faint()), y + 14.0);
+                }
             }
             VBlock::Gap(_) => {}
         }

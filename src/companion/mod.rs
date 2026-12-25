@@ -52,6 +52,12 @@ mod tasks;
 mod text;
 mod tools;
 mod weather;
+mod lang;
+mod link;
+mod mixer;
+mod preview;
+mod preview_ui;
+pub(crate) mod traffic;
 mod wifi;
 mod wifi_xml;
 mod wins;
@@ -107,6 +113,10 @@ pub fn autostart() {
 #[cfg(test)]
 pub fn selftest() {
     wifi::selftest();
+    link::selftest();
+    lang::selftest();
+    mixer::selftest();
+    traffic::selftest();
     let l = apps::installed_apps();
     let icons = l.iter().filter(|a| apps::icon(&a.target, 48).is_some()).count();
     let programs: Vec<_> = l.iter().filter_map(|a| apps::program_of(&a.target)).collect();

@@ -53,7 +53,9 @@
 
 *Off until you turn it on in Settings.*
 
-- Your pinned and running apps on a glass dock in place of the taskbar, on any screen size, with the battery on laptops
+- Your pinned and running apps on a glass dock in place of the taskbar, on any screen size, with your connection (Ethernet or Wi-Fi), the keyboard language and the battery on laptops
+- **Window previews**: point at an app to see its open windows live, and click one to go to it or close it
+- Turn the mouse wheel over the quick controls to change the volume
 - Press **+** to choose from all your apps, or drag any app, file, folder or web link onto it. The dock only links to files; nothing is moved.
 - Right-click an app for its open windows, its file location, and to pin, move or close it
 - Windows pour out of their icon when they open and back into it when they close (genie animation)
@@ -71,16 +73,17 @@
 - Now playing with album art and synced lyrics, weather, clock, date, live CPU and GPU
 - **Search** (Alt+Space): apps, open windows, Windows settings, files and sums. It forgives typos and learns what you open.
 - **Tasks** with an End button, a **calendar** with reminders, **clipboard** history with pins
-- **Tools** (screenshot, colour picker, timer, temp cleanup …) and **controls** (volume, output device, brightness, Wi-Fi, Bluetooth, microphone, dark mode, power plan)
+- **Tools** (screenshot, colour picker, timer, temp cleanup …) and **controls** (volume, volume of each app, output device, brightness, Wi-Fi, Bluetooth, microphone, dark mode, power plan)
 - **Wi-Fi panel**: nearby networks with signal, band and security, join with a password, hidden networks, connection details, QR code for your phone, forget, auto-connect and a mobile hotspot switch
 - Drag it to any edge; on the left or right side it turns into a slim vertical capsule
 - Stays on top of borderless games, and clicks pass straight through to the game
-- A separate **mini monitor** shows CPU, GPU and RAM in any corner
+- A separate **mini monitor** shows CPU, GPU, RAM, network speed and ping in any corner
+- **FPS** in the island and the mini monitor while you play. Only for games, and nothing is loaded into them: Windows counts the frames itself.
 
 ### Gaming Mode
 
 - Raises the game's priority, puts background apps into efficiency mode (or suspends them) and switches the power plan
-- Optional overlay with CPU, GPU, RAM, VRAM and temperature
+- Optional overlay with FPS, ping, network speed, CPU, GPU, RAM, VRAM and temperature
 - Everything is put back when the game closes
 
 ### Tools
@@ -142,6 +145,7 @@ RustTM collects nothing about you. These are its only internet requests, and all
 | Lyrics | [lrclib.net](https://lrclib.net) | A song plays and lyrics are on |
 | Weather | [open-meteo.com](https://open-meteo.com) | Weather is on |
 | Your approximate city | ipapi.co, ipwho.is | Weather is on and you haven't typed a city |
+| Ping | 1.1.1.1 (Cloudflare) | The mini monitor or the gaming overlay is on screen and shows it |
 | Updates | github.com | You turned automatic updates on, or press **Check now** |
 
 Settings and usage history stay on your PC in `%APPDATA%\RustTM`.

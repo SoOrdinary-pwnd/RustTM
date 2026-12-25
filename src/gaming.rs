@@ -161,6 +161,43 @@ fn never_auto(name: &str) -> bool {
     NEVER_AUTO.contains(&name.to_ascii_lowercase().as_str())
 }
 
+/// Is this program (its path, lower case) where games are installed?
+pub fn in_game_folder(path: &str) -> bool {
+    ["\\steamapps\\common\\", "\\riot games\\", "\\epic games\\", "\\xboxgames\\", "\\call of duty", "\\fivem", "\\redm", "\\rockstar games\\"].iter().any(|g| path.contains(g))
+}
+
+/// Not games, however busy they keep the graphics card (some are even sold on Steam).
+const TOOLS: &[&str] = &[
+    "blender.exe", "photoshop.exe", "illustrator.exe", "afterfx.exe", "adobe premiere pro.exe", "resolve.exe", "capcut.exe", "unity.exe", "unrealeditor.exe", "ue4editor.exe",
+    "godot.exe", "maya.exe", "3dsmax.exe", "acad.exe", "sldworks.exe", "krita.exe", "aseprite.exe", "streamlabs obs.exe", "wallpaper32.exe", "wallpaper64.exe", "claude.exe",
+    "cursor.exe", "slack.exe", "telegram.exe", "whatsapp.exe", "whatsapp.root.exe", "stremio.exe", "netflix.exe", "parsecd.exe", "anydesk.exe", "teamviewer.exe", "soundpad.exe",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Game,
+    /// Only if it also behaves like one (full screen, and working the PC hard).
+    Perhaps,
+    Never,
+}
+
+/// Is this program a game? For things that should only show up in games, like the FPS.
+pub fn verdict(path: &str, mine: &[String], never: &[String]) -> Verdict {
+    let path = path.to_lowercase();
+    let name = path.rsplit('\\').next().unwrap_or("");
+    if name.is_empty() || in_list(never, name) {
+        return Verdict::Never;
+    }
+    if in_list(mine, name) {
+        return Verdict::Game;
+    }
+    let helper = ["launcher", "riotclient", "leagueclient", "crash", "setup", "install"].iter().any(|h| name.contains(h));
+    if helper || never_auto(name) || TOOLS.contains(&name) || path.contains("\\windows\\") {
+        return Verdict::Never;
+    }
+    if is_known_game(name) || in_game_folder(&path) { Verdict::Game } else { Verdict::Perhaps }
+}
+
 /// Throttling/suspending this process is off-limits.
 pub fn never_touch(pid: u32, name: &str) -> bool {
     let l = name.to_ascii_lowercase();
@@ -685,5 +722,22 @@ fn journal_path() -> Option<std::path::PathBuf> {
 fn remove_journal() {
     if let Some(p) = journal_path() {
         let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fps_is_for_games() {
+        let v = |p: &str| verdict(p, &["MyEmulator.exe".into()], &["boring.exe".into()]);
+        for g in [r"D:\SteamLibrary\steamapps\common\TEKKEN 8\Polaris\Binaries\Win64\Polaris-Win64-Shipping.exe", r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe", r"C:\x\cs2.exe", r"C:\x\myemulator.exe"] {
+            assert_eq!(v(g), Verdict::Game, "{g}");
+        }
+        for a in [r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\x\Discord.exe", r"D:\SteamLibrary\steamapps\common\Blender\blender.exe", r"C:\Riot Games\Riot Client\RiotClientServices.exe", r"C:\Windows\System32\notepad.exe", r"C:\x\boring.exe", ""] {
+            assert_eq!(v(a), Verdict::Never, "{a}");
+        }
+        assert_eq!(v(r"C:\Emulators\xenia.exe"), Verdict::Perhaps);
     }
 }

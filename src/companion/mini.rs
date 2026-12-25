@@ -12,6 +12,8 @@ use super::state::{HIST_LEN, Stats, fmt_gb};
 
 pub const W: f32 = 244.0;
 pub const H: f32 = 156.0;
+/// More, with a line for the network.
+pub const NET_H: f32 = 22.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -58,6 +60,12 @@ pub fn ui(ui: &mut Ui, _st: &mut MiniUi, v: &View) -> Vec<Action> {
     // Plain title (click opens RustTM).
     let title = line(&p, "Resources", semibold(11.5), if open.hovered() { fg() } else { dim() });
     p.galley(pos2(x0, hy - title.size().y / 2.0), title, fg());
+    if let Some(f) = v.stats.fps.filter(|_| !hovered) {
+        let n = line(&p, &format!("{f:.0}"), semibold(13.0), fg());
+        let l = line(&p, "FPS", semibold(10.0), faint());
+        p.galley(pos2(x1 - l.size().x, hy - l.size().y / 2.0 + 0.5), l.clone(), fg());
+        p.galley(pos2(x1 - l.size().x - 4.0 - n.size().x, hy - n.size().y / 2.0), n, fg());
+    }
     if open.clicked() {
         actions.push(Action::OpenRustTm);
     }
@@ -108,7 +116,26 @@ pub fn ui(ui: &mut Ui, _st: &mut MiniUi, v: &View) -> Vec<Action> {
         sparkline(&p, spark, hist, color);
         y += 38.0;
     }
+    if let Some(n) = s.net {
+        let cy = card.max.y - 17.0;
+        let ping = line(&p, &n.ping.map_or("– ms".into(), |m| format!("{m} ms")), semibold(12.0), fg());
+        p.galley(pos2(x1 - ping.size().x, cy - ping.size().y / 2.0), ping, fg());
+        // Fixed places: the numbers change every second.
+        for (x, up, v) in [(x0, false, n.down), (x0 + 88.0, true, n.up)] {
+            arrow(&p, pos2(x + 4.0, cy), up);
+            let g = line(&p, &super::traffic::speed(v), regular(12.0), dim());
+            p.galley(pos2(x + 13.0, cy - g.size().y / 2.0), g, dim());
+        }
+    }
     actions
+}
+
+fn arrow(p: &Painter, c: egui::Pos2, up: bool) {
+    let d = if up { -1.0 } else { 1.0 };
+    let s = Stroke::new(1.4, if up { gpu() } else { cpu() });
+    p.line_segment([pos2(c.x, c.y - 4.0 * d), pos2(c.x, c.y + 4.0 * d)], s);
+    p.line_segment([pos2(c.x - 3.0, c.y + d), pos2(c.x, c.y + 4.0 * d)], s);
+    p.line_segment([pos2(c.x + 3.0, c.y + d), pos2(c.x, c.y + 4.0 * d)], s);
 }
 
 /// Filled area + line, newest sample on the right, 0..100 scale.

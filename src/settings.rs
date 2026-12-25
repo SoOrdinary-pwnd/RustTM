@@ -122,6 +122,10 @@ pub struct OverlaySettings {
     pub compact: bool,
     /// Mouse clicks go through the overlay to the game.
     pub click_through: bool,
+    /// Of the game Gaming Mode is on for.
+    pub show_fps: bool,
+    /// Network speed and ping.
+    pub show_net: bool,
     pub show_cpu: bool,
     pub show_gpu: bool,
     pub show_gpu_temp: bool,
@@ -138,6 +142,8 @@ impl Default for OverlaySettings {
             opacity: 1.0,
             compact: false,
             click_through: true,
+            show_fps: true,
+            show_net: true,
             show_cpu: true,
             show_gpu: true,
             show_gpu_temp: true,

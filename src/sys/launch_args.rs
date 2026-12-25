@@ -184,6 +184,9 @@ pub fn run_cli() -> Option<i32> {
     if args.iter().any(|a| a == crate::sys::dns::FLUSH_FLAG) {
         return Some(crate::sys::dns::run_cli());
     }
+    if args.iter().any(|a| a == crate::sys::fps::FLAG) {
+        return Some(crate::sys::fps::run_cli());
+    }
     None
 }
 

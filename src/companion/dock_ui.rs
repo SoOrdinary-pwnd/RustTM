@@ -8,6 +8,7 @@ use egui::{Align2, Color32, Galley, Painter, Pos2, Rect, Shape, Stroke, TextureI
 
 use super::anim::{Leaving, Spring, lerp, smoothstep};
 use super::glyphs::{self, G};
+use super::hub::{Link, Net};
 use super::icons;
 use super::look::*;
 use super::shapes::{self, Fill};
@@ -67,6 +68,8 @@ pub enum Hit {
     /// By key.
     App(u64),
     Background,
+    /// The keyboard language.
+    Lang,
     Status,
     Clock,
     Desktop,
@@ -96,6 +99,13 @@ pub struct View<'a> {
     /// Something is being dragged over the dock: it would land before this app.
     pub drop: Option<usize>,
     pub battery: Option<Battery>,
+    pub net: Net,
+    /// Keyboard language: as short as it gets, and its name.
+    pub lang: Option<(&'a str, &'a str)>,
+    /// The volume was just changed with the wheel: percent, muted.
+    pub volume: Option<(u8, bool)>,
+    /// Apps with windows show previews instead of their name.
+    pub previews: bool,
     /// Icon size asked for (points).
     pub size: f32,
     pub magnify: bool,
@@ -113,6 +123,8 @@ pub struct Out {
     pub radius: f32,
     pub hits: Vec<(Hit, Rect)>,
     pub click: Option<Hit>,
+    /// What the pointer is on.
+    pub hover: Option<Hit>,
     pub animating: bool,
     /// Fully slid away.
     pub hidden: bool,
@@ -124,7 +136,7 @@ pub struct Out {
 
 impl Default for Out {
     fn default() -> Self {
-        Self { bar: Rect::NOTHING, radius: 0.0, hits: Vec::new(), click: None, animating: false, hidden: false, over: false, wake: None }
+        Self { bar: Rect::NOTHING, radius: 0.0, hits: Vec::new(), click: None, hover: None, animating: false, hidden: false, over: false, wake: None }
     }
 }
 
@@ -149,8 +161,9 @@ struct Shown {
 #[derive(Default)]
 pub struct DockUi {
     list: Vec<Shown>,
-    /// Buttons that aren't apps: start, search, background, status, clock, desktop, plus.
-    fixed: [Feel; 7],
+    /// Buttons that aren't apps: start, search, background, status, clock, desktop, plus,
+    /// language.
+    fixed: [Feel; 8],
     /// Room for what is being dragged, and before which app.
     gap: Spring,
     gap_at: usize,
@@ -279,8 +292,11 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
     let gap = st.gap.value.max(0.0);
     let clock = clock_text(&p, v);
     let batt = v.battery.filter(|_| v.status).map(|b| (b, line(&p, &format!("{}%", b.percent), regular(12.0), dim())));
-    let status_w = 34.0 + batt.as_ref().map_or(0.0, |(_, g)| g.size().x + 40.0);
-    let tail: f32 = [(v.background, 32.0), (v.status, status_w), (v.desktop, 18.0)].iter().filter(|x| x.0).map(|x| x.1).sum::<f32>()
+    let status_w = 60.0 + batt.as_ref().map_or(0.0, |(_, g)| g.size().x + 40.0);
+    // Arabic letters are small for their size.
+    let lang = v.lang.map(|l| line(&p, l.0, semibold(if l.0.is_ascii() { 12.5 } else { 16.0 }), fg()));
+    let lang_w = lang.as_ref().map_or(0.0, |g| (g.size().x + 14.0).max(30.0));
+    let tail: f32 = [(v.background, 32.0), (lang.is_some(), lang_w), (v.status, status_w), (v.desktop, 18.0)].iter().filter(|x| x.0).map(|x| x.1).sum::<f32>()
         + clock.as_ref().map_or(0.0, |c| c.1 + 18.0);
     let seps = usize::from(v.start || v.search) + usize::from(tail > 0.0);
     let heads = usize::from(v.start) + usize::from(v.search);
@@ -320,6 +336,9 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
         }
         if v.background {
             slots.push(Slot { kind: Kind::Fixed(Hit::Background, 2), w: 32.0, grows: false });
+        }
+        if lang.is_some() {
+            slots.push(Slot { kind: Kind::Fixed(Hit::Lang, 7), w: lang_w, grows: false });
         }
         if v.status {
             slots.push(Slot { kind: Kind::Fixed(Hit::Status, 3), w: status_w, grows: false });
@@ -453,6 +472,7 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
         out.hits.push((hit, r));
         boxes.push((i, r));
     }
+    out.hover = hover.map(|h| h.0);
     if pressed {
         st.press = hover.map(|h| h.0);
     }
@@ -503,11 +523,18 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
                     let c = r.center();
                     match hit {
                         Hit::Background => glyphs::draw(&p, pos2(c.x, c.y - 1.5 * ho), 17.0 * (1.0 - 0.12 * down), fg(), G::Up),
+                        Hit::Lang => {
+                            if let Some(g) = &lang {
+                                p.galley(pos2((c.x - g.size().x / 2.0).round(), (c.y - g.size().y / 2.0).round()), g.clone(), fg());
+                            }
+                        }
                         Hit::Status => {
-                            glyphs::draw(&p, pos2(r.min.x + 16.0, c.y), 17.0 * (1.0 - 0.12 * down), fg(), G::Sliders);
+                            let k = 17.0 * (1.0 - 0.12 * down);
+                            network(&p, pos2(r.min.x + 17.0, c.y), k, v.net);
+                            glyphs::draw(&p, pos2(r.min.x + 43.0, c.y), k, fg(), G::Sliders);
                             if let Some((b, g)) = &batt {
-                                battery(&p, pos2(r.min.x + 46.0, c.y), *b);
-                                p.galley(pos2(r.min.x + 64.0, c.y - g.size().y / 2.0), g.clone(), dim());
+                                battery(&p, pos2(r.min.x + 72.0, c.y), *b);
+                                p.galley(pos2(r.min.x + 90.0, c.y - g.size().y / 2.0), g.clone(), dim());
                             }
                         }
                         _ => {
@@ -601,19 +628,31 @@ pub fn ui(ui: &mut egui::Ui, st: &mut DockUi, v: &View) -> Out {
         st.tip = None;
         st.tip_a.snap(0.0);
     }
-    let due = st.tip.map_or(f64::INFINITY, |t| t.1 + 0.32);
-    let want = hover.is_some() && v.drop.is_none() && now >= due && v.open.is_none() && !held;
+    // The answer to turning the wheel doesn't wait.
+    let turned = v.volume.filter(|_| hover.is_some_and(|h| h.0 == Hit::Status));
+    let due = st.tip.map_or(f64::INFINITY, |t| if turned.is_some() { now } else { t.1 + 0.32 });
+    let pictured = v.previews && hover.is_some_and(|h| matches!(h.0, Hit::App(k) if st.list.iter().any(|s| s.item.key == k && s.item.windows > 0)));
+    let want = hover.is_some() && v.drop.is_none() && now >= due && v.open.is_none() && !held && !pictured;
     st.tip_a.target = f32::from(u8::from(want));
     moving |= st.tip_a.update(dt, if want { 0.2 } else { 0.14 }, 1.0, 0.01);
     if let Some((hit, _)) = st.tip
         && st.tip_a.value > 0.01
         && let Some((_, r)) = out.hits.iter().find(|h| h.0 == hit)
     {
+        let status = match v.net.text() {
+            _ if turned.is_some() => match turned.unwrap_or_default() {
+                (n, true) => format!("Volume {n}%  ·  Muted"),
+                (n, false) => format!("Volume {n}%"),
+            },
+            "" => "Quick controls".to_string(),
+            t => format!("{t}  ·  Quick controls"),
+        };
         let name = match hit {
             Hit::Start => "Start",
             Hit::Search => "Search",
             Hit::Background => "Background apps",
-            Hit::Status => "Quick controls",
+            Hit::Status => status.as_str(),
+            Hit::Lang => v.lang.map_or("", |l| l.1),
             Hit::Clock => "Calendar",
             Hit::Desktop => "Show desktop",
             Hit::Add => "Add apps and files",
@@ -680,6 +719,20 @@ pub fn app_icon(p: &Painter, r: Rect, icon: Icon, big: bool) {
                 _ => icons::app(p, c, r.width() * 0.5, fg()),
             }
         }
+    }
+}
+
+/// What the PC is connected with, like the icon in Windows' taskbar. An orange dot: no internet.
+fn network(p: &Painter, c: Pos2, size: f32, n: Net) {
+    match n.link {
+        Link::Unknown => return,
+        Link::Cable => glyphs::draw(p, c, size, fg(), G::Ethernet),
+        Link::Wifi(level) => glyphs::wifi(p, c, size, level, fg(), ink(0.28)),
+        Link::Other => glyphs::draw(p, c, size, fg(), G::Globe),
+        Link::Nothing => glyphs::draw(p, c, size, dim(), G::Globe),
+    }
+    if !n.online {
+        shapes::circle(p, pos2(c.x + size * 0.40, c.y + size * 0.36), size * 0.17, Color32::from_rgb(255, 159, 10));
     }
 }
 

@@ -50,6 +50,7 @@ pub struct Hub {
     wifi: Arc<Mutex<Wifi>>,
     wifi_tx: Sender<WifiCmd>,
     form: WifiForm,
+    mixer: bool,
     out: Arc<Mutex<SearchOut>>,
     search_tx: Sender<SearchCmd>,
     note: Note,
@@ -79,6 +80,7 @@ pub struct Snap {
     pub controls: Controls,
     wifi: Wifi,
     form: WifiForm,
+    mixer: bool,
     pub found: Vec<Found>,
     pub query: String,
     calendar: Option<Arc<Calendar>>,
@@ -109,6 +111,7 @@ impl Snap {
             selected: self.selected,
             indexing: self.indexing,
             calendar: self.calendar.as_deref(),
+            mixer: self.mixer,
             wifi: &self.wifi,
             wifi_form: &self.form,
             note: self.note.as_deref(),
@@ -122,6 +125,7 @@ impl Snap {
             || self.clips.iter().any(|c| text::needs_cjk(&c.0.preview))
             || text::needs_cjk(&self.controls.output)
             || text::needs_cjk(&self.controls.wifi_name)
+            || self.controls.apps.iter().any(|a| text::needs_cjk(&a.name))
             || text::needs_cjk(&self.form.name.text)
             || self.wifi.nets.iter().any(|n| text::needs_cjk(&n.name))
             || self.calendar.as_ref().is_some_and(|c| {
@@ -161,6 +165,7 @@ impl Hub {
             wifi_tx: wifi::spawn(wifi.clone(), notify.clone(), noter()),
             wifi,
             form: WifiForm::default(),
+            mixer: false,
             search_tx: search::spawn(out.clone(), notify.clone()),
             out,
             note,
@@ -202,6 +207,7 @@ impl Hub {
                 Some(Page::Controls) => {
                     let _ = self.ctl_tx.send(CtlCmd::Watch(on));
                     if !on {
+                        self.mixer = false;
                         self.close_wifi();
                     }
                 }
@@ -245,6 +251,7 @@ impl Hub {
         match a {
             HubAction::Page(Page::Search) => return Next::Focus,
             HubAction::Page(Page::Calendar) if self.cal.draft.is_some() => return Next::Focus,
+            HubAction::Page(Page::Controls) if self.mixer => self.show_mixer(false),
             // The open tab clicked again: from the Wi-Fi panel back to the switches.
             HubAction::Page(Page::Controls) if self.form.view != WifiView::Closed => {
                 let typing = self.typing;
@@ -324,6 +331,9 @@ impl Hub {
                 return Next::Release;
             }
             HubAction::SearchOpen(i) => return self.open(i, false),
+            HubAction::MixOpen => self.show_mixer(true),
+            HubAction::MixBack => self.show_mixer(false),
+            HubAction::Ethernet => crate::sys::winutil::open_url("ms-settings:network-ethernet"),
             HubAction::WifiOpen
             | HubAction::WifiBack
             | HubAction::WifiScan
@@ -349,6 +359,17 @@ impl Hub {
             }
         }
         Next::None
+    }
+
+    fn show_mixer(&mut self, on: bool) {
+        self.mixer = on;
+        let _ = self.ctl_tx.send(CtlCmd::Mixer(on));
+    }
+
+    /// The volume as last read or set, and whether it is muted.
+    pub fn volume(&self) -> Option<(u8, bool)> {
+        let c = self.controls.lock().ok()?;
+        Some(((c.volume? * 100.0).round() as u8, c.muted))
     }
 
     // ---------------- Wi-Fi ----------------
@@ -799,6 +820,7 @@ impl Hub {
             Some(Page::Calendar) => s.calendar = Some(self.cal.clone()),
             Some(Page::Controls) => {
                 s.controls = self.controls.lock().map(|g| g.clone()).unwrap_or_default();
+                s.mixer = self.mixer;
                 if self.form.view != WifiView::Closed {
                     s.wifi = self.wifi.lock().map(|g| g.clone()).unwrap_or_default();
                     s.form = self.form.clone();

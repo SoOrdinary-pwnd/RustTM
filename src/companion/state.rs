@@ -20,6 +20,10 @@ pub struct Stats {
     pub gpu_temp: Option<u32>,
     pub vram_used: Option<u64>,
     pub vram_total: Option<u64>,
+    /// Of the game in front.
+    pub fps: Option<f32>,
+    /// Shown (and only then measured) by the mini monitor.
+    pub net: Option<super::traffic::Traffic>,
     pub cpu_hist: VecDeque<f32>,
     pub gpu_hist: VecDeque<f32>,
     pub mem_hist: VecDeque<f32>,
@@ -43,7 +47,7 @@ impl Stats {
     /// What the small windows actually show, so they only repaint when it changes.
     pub fn visible_key(&self) -> u64 {
         let r = |v: f32| v.round().clamp(0.0, 100.0) as u64;
-        r(self.cpu) | r(self.gpu.unwrap_or(0.0)) << 8 | r(self.mem_pct) << 16 | (self.gpu_temp.unwrap_or(0) as u64) << 24
+        r(self.cpu) | r(self.gpu.unwrap_or(0.0)) << 8 | r(self.mem_pct) << 16 | (self.gpu_temp.unwrap_or(0) as u64) << 24 | (self.fps.map_or(0, |f| f.round() as u64 + 1)) << 32
     }
 }
 
