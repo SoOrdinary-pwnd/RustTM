@@ -32,8 +32,17 @@ pub enum Next {
     PickColor,
     /// Close the island (something else wants the screen).
     Collapse,
-    /// Open a search result (true = show it in its folder).
-    Open(Box<Found>, bool),
+    /// Open a search result.
+    Open(Box<Found>, How),
+}
+
+/// The way a search result is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Normal,
+    /// Show it in its folder.
+    Folder,
+    Admin,
 }
 
 type Note = Arc<Mutex<Option<(String, Instant)>>>;
@@ -65,7 +74,7 @@ pub struct Hub {
     selected: usize,
     pub typing: bool,
     /// Enter was pressed before the results for the text were in (true = with Ctrl).
-    enter: Option<bool>,
+    enter: Option<How>,
     cal: Arc<Calendar>,
     /// Local date and minutes after midnight, as of the last second.
     now: (Date, u16),
@@ -330,7 +339,7 @@ impl Hub {
                 self.store("Reminder deleted");
                 return Next::Release;
             }
-            HubAction::SearchOpen(i) => return self.open(i, false),
+            HubAction::SearchOpen(i) => return self.open(i, if super::host::ctrl_shift() { How::Admin } else { How::Normal }),
             HubAction::MixOpen => self.show_mixer(true),
             HubAction::MixBack => self.show_mixer(false),
             HubAction::Ethernet => crate::sys::winutil::open_url("ms-settings:network-ethernet"),
@@ -673,12 +682,17 @@ impl Hub {
         }
     }
 
-    fn open(&mut self, i: usize, reveal: bool) -> Next {
-        let Some(f) = self.out.lock().ok().and_then(|o| o.found.get(i).cloned()) else { return Next::None };
+    /// The search result in this row.
+    pub fn found(&self, i: usize) -> Option<Found> {
+        self.out.lock().ok().and_then(|o| o.found.get(i).cloned())
+    }
+
+    fn open(&mut self, i: usize, how: How) -> Next {
+        let Some(f) = self.found(i) else { return Next::None };
         if matches!(f.kind, FoundKind::App | FoundKind::Setting | FoundKind::File | FoundKind::Folder) {
             let _ = self.search_tx.send(SearchCmd::Used(self.query.clone(), f.clone()));
         }
-        Next::Open(Box::new(f), reveal)
+        Next::Open(Box::new(f), how)
     }
 
     /// New results are in (or the file list was just read).
@@ -687,9 +701,9 @@ impl Hub {
         self.selected = self.selected.min(n.saturating_sub(1));
         if q == self.query
             && self.typing
-            && let Some(reveal) = self.enter.take()
+            && let Some(how) = self.enter.take()
         {
-            return self.open(self.selected, reveal);
+            return self.open(self.selected, how);
         }
         Next::None
     }
@@ -746,10 +760,15 @@ impl Hub {
             0x21 => self.selected = self.selected.saturating_sub(5),                           // page up
             0x22 => self.selected = (self.selected + 5).min(last),                             // page down
             0x0D => {
+                let how = match ctrl {
+                    true if super::host::ctrl_shift() => How::Admin,
+                    true => How::Folder,
+                    false => How::Normal,
+                };
                 if self.out.lock().is_ok_and(|o| o.query == self.query) {
-                    return self.open(self.selected, ctrl);
+                    return self.open(self.selected, how);
                 }
-                self.enter = Some(ctrl);
+                self.enter = Some(how);
             }
             0x1B => {
                 if self.query.is_empty() {

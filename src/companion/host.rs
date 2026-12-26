@@ -25,13 +25,13 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
-    VK_CONTROL, VK_SPACE,
+    GetAsyncKeyState, GetKeyState, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_WIN, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, UnregisterHotKey,
+    VK_CONTROL, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW,
-    DestroyIcon, DispatchMessageW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, SW_RESTORE, ShowWindowAsync, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE,
+    DestroyIcon, DispatchMessageW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE, ShowWindowAsync, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE,
     WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_MOUSEWHEEL, WM_SYSCHAR, WM_SYSCOMMAND, SC_KEYMENU, HICON, HTCLIENT, IDC_ARROW, IDC_HAND,
     IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LoadCursorW, LoadIconW, LoadImageW, MA_NOACTIVATE, 
     MSG, MSGFLT_ALLOW, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx,
@@ -53,7 +53,7 @@ use super::glyphs::G;
 use super::menu::{self, Place};
 use super::menu_ui::{Head, Menu};
 use super::hub::{ClipKind, FoundKind, Page};
-use super::hub_host::{Hub, Next, Snap};
+use super::hub_host::{How, Hub, Next, Snap};
 use super::island::{self, IslandUi};
 use super::media::MediaCmd;
 use super::mini::{self, MiniUi};
@@ -101,6 +101,8 @@ enum Op {
     IslandMenu,
     /// Right-click on shortcut tile `n` of the island's dock.
     TileMenu(usize),
+    /// Right-click on a search result.
+    FoundMenu(usize),
     /// Something from one of the island's tabs.
     Hub(Next),
     Dock(Ask),
@@ -1777,6 +1779,11 @@ impl App {
                     {
                         return vec![Op::TileMenu(*i)];
                     }
+                    if iw.out.expanded
+                        && let Some((i, _)) = iw.out.found.iter().find(|(_, r)| r.contains(q))
+                    {
+                        return vec![Op::FoundMenu(*i)];
+                    }
                     return vec![Op::IslandMenu];
                 }
             }
@@ -1947,6 +1954,7 @@ const ID_AUTO_HIDE: usize = 50;
 const ID_PIN_DOCK: usize = 51;
 const ID_WIN_START: usize = 52;
 const ID_FOLDER: usize = 53;
+const ID_ADMIN: usize = 54;
 const ID_WINDOW: usize = 100; // + index
 
 /// Time stamp of the main app's settings.toml (theme changes).
@@ -2033,10 +2041,14 @@ fn run_ops(ops: Vec<Op>) {
                 with_app(|a| a.collapse_island());
                 run_ops(ops);
             }
+            Op::FoundMenu(i) => found_menu(i),
             Op::TileMenu(i) => {
-                let Some(name) = with_app(|a| a.cfg.shortcuts.get(i).map(|s| s.name.clone())).flatten() else { continue };
+                let Some((name, target)) = with_app(|a| a.cfg.shortcuts.get(i).map(|s| (s.name.clone(), s.target.clone()))).flatten() else { continue };
                 let mut menu = Menu::default();
                 menu.item(ID_TILE_OPEN, G::Window, &format!("Open {name}"));
+                if apps::can_admin(&target) {
+                    menu.item(ID_ADMIN, G::Shield, "Run as administrator");
+                }
                 menu.item(ID_ADD_APP, G::Plus, "Add an app…");
                 menu.item(ID_SETTINGS, G::Gear, "Island settings…");
                 menu.rule();
@@ -2050,6 +2062,7 @@ fn run_ops(ops: Vec<Op>) {
                             }
                         });
                     }
+                    ID_ADMIN => launch_admin(&target),
                     ID_TILE_REMOVE => {
                         with_app(|a| a.remove_shortcut(i));
                     }
@@ -2098,6 +2111,49 @@ fn run_ops(ops: Vec<Op>) {
                 run_ops(ops);
             }
         }
+    }
+}
+
+/// Ctrl+Shift is held: whatever is opened now opens as administrator, as everywhere in Windows.
+pub fn ctrl_shift() -> bool {
+    // Not `GetKeyState`: that only knows the keys while one of our windows has the keyboard.
+    [VK_CONTROL, VK_SHIFT].iter().all(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
+}
+
+/// Start something as administrator (normally, if it has no such way).
+fn launch_admin(target: &str) {
+    if !apps::can_admin(target) {
+        expect_window();
+        let claude = with_app(|a| a.cfg.claude_target.clone()).unwrap_or_default();
+        apps::launch(target, &claude);
+        return;
+    }
+    let visible = |w: &HWND| unsafe { IsWindowVisible(*w) }.as_bool();
+    let Some((owner, earlier)) = with_app(|a| {
+        let dock = a.dock.as_ref().map(|d| d.s.hwnd).filter(visible);
+        let island = || a.island.as_ref().map(|i| i.s.hwnd).filter(visible);
+        (dock.or_else(island).unwrap_or(a.host), a.prev_focus)
+    }) else {
+        return;
+    };
+    // Windows only shows its question right away to the program in front. Without this it
+    // waits as a flashing shield in the taskbar.
+    let front = unsafe { GetForegroundWindow() };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    let prev = if pid == std::process::id() { earlier } else { front };
+    take_focus(owner);
+    with_app(|a| a.prev_focus = HWND::default());
+    apps::launch_admin(target, owner.0 as isize, prev.0 as isize);
+}
+
+/// The keyboard goes from our window `owner` back to `prev`, unless something else has it.
+/// From any thread.
+pub fn return_from(owner: isize, prev: isize) {
+    // Windows' question has just closed.
+    std::thread::sleep(Duration::from_millis(150));
+    if unsafe { GetForegroundWindow() }.0 as isize == owner {
+        return_to(HWND(prev as *mut _));
     }
 }
 
@@ -2225,6 +2281,11 @@ fn run_dock(ask: Ask) {
         }
         Ask::Menu(hit) => dock_menu(hit),
         Ask::StartItem(id) => start_item_menu(id),
+        Ask::Admin => {
+            if let Some(t) = with_app(|a| a.dock.as_mut().and_then(|d| d.take_admin())).flatten() {
+                launch_admin(&t);
+            }
+        }
         Ask::Power(p) => power::run(p),
         Ask::StartSearch => {
             let ops = with_app(|a| a.toggle_search()).unwrap_or_default();
@@ -2244,6 +2305,9 @@ fn start_item_menu(id: u64) {
     menu.head = Some(Head { icon: Icon::Generic, title: app.name.clone(), sub: String::new() });
     let picture = with_app(|a| a.dock.as_ref().and_then(|d| d.picture(&app.target, &a.icons))).flatten();
     menu.item(ID_NEW, G::Window, "Open");
+    if apps::can_admin(&app.target) {
+        menu.item(ID_ADMIN, G::Shield, "Run as administrator");
+    }
     menu.rule();
     menu.item(ID_PIN, G::Pin, if pinned { "Unpin from Start" } else { "Pin to Start" });
     if !in_dock {
@@ -2254,6 +2318,7 @@ fn start_item_menu(id: u64) {
             expect_window();
             apps::launch(&app.target, "");
         }
+        ID_ADMIN => launch_admin(&app.target),
         ID_PIN => {
             with_app(|a| {
                 a.edit_dock(|c| {
@@ -2280,6 +2345,35 @@ fn start_item_menu(id: u64) {
         }
         _ => {}
     }
+}
+
+/// Right-click on a search result.
+fn found_menu(i: usize) {
+    let Some(f) = with_app(|a| a.hub.found(i)).flatten() else { return };
+    let file = matches!(f.kind, FoundKind::File | FoundKind::Folder);
+    let place = if file { Some(std::path::PathBuf::from(&f.target)) } else { (f.kind == FoundKind::App).then(|| file_of(&f.target)).flatten() };
+    let mut menu = Menu::default();
+    menu.item(ID_NEW, G::Window, if f.kind == FoundKind::Calc { "Copy" } else { "Open" });
+    if matches!(f.kind, FoundKind::App | FoundKind::File) && apps::can_admin(&f.target) {
+        menu.item(ID_ADMIN, G::Shield, "Run as administrator");
+    }
+    if place.is_some() {
+        menu.item(ID_FOLDER, G::Folder, "Open file location");
+    }
+    let how = match menu::track(menu, Place::Pointer) {
+        ID_NEW => How::Normal,
+        ID_ADMIN => How::Admin,
+        ID_FOLDER => {
+            if let Some(p) = place {
+                launch::allow_foreground();
+                crate::sys::winutil::open_file_location(&p);
+            }
+            with_app(|a| a.collapse_island());
+            return;
+        }
+        _ => return,
+    };
+    run_hub(Next::Open(Box::new(f), how));
 }
 
 /// The file behind something in the dock. `None` for Store apps, links and RustTM's own entries.
@@ -2351,6 +2445,9 @@ fn dock_menu(hit: Option<Hit>) {
                 menu.rule();
             }
             menu.item(ID_NEW, G::Plus, if i.windows.is_empty() { "Open" } else { "Open a new window" });
+            if apps::can_admin(&i.target) {
+                menu.item(ID_ADMIN, G::Shield, "Run as administrator");
+            }
             if file_of(&i.target).is_some() {
                 menu.item(ID_FOLDER, G::Folder, "Open file location");
             }
@@ -2401,6 +2498,7 @@ fn dock_menu(hit: Option<Hit>) {
                     }
                 });
             }
+            ID_ADMIN => launch_admin(&i.target),
             ID_PIN => {
                 with_app(|a| {
                     a.edit_dock(|c| {
@@ -2535,13 +2633,17 @@ fn run_hub(next: Next) {
                 }
             }
         }
-        Next::Open(f, reveal) => {
+        Next::Open(f, how) => {
             if f.kind == FoundKind::Calc {
                 with_app(|a| a.hub.copy_text(f.target.clone()));
                 return;
             }
             // Open first, while the island still has the right to hand over the focus.
-            search::open(&f, reveal);
+            if how == How::Admin && matches!(f.kind, FoundKind::App | FoundKind::File) {
+                launch_admin(&f.target);
+            } else {
+                search::open(&f, how == How::Folder);
+            }
             with_app(|a| {
                 a.hub.typing = false;
                 a.prev_focus = HWND::default();

@@ -57,7 +57,7 @@
 - **Window previews**: point at an app to see its open windows live, and click one to go to it or close it
 - Turn the mouse wheel over the quick controls to change the volume
 - Press **+** to choose from all your apps, or drag any app, file, folder or web link onto it. The dock only links to files; nothing is moved.
-- Right-click an app for its open windows, its file location, and to pin, move or close it
+- Right-click an app for its open windows, to run it as administrator, its file location, and to pin, move or close it
 - Windows pour out of their icon when they open and back into it when they close (genie animation)
 - An up arrow lists the apps running in the background, with a search that forgives typos
 - Every part can be removed or added: Start, search, background apps, quick controls, time, date, show desktop

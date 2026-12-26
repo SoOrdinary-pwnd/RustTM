@@ -367,6 +367,39 @@ pub fn open_target(target: &str) {
     }
 }
 
+/// Start something as administrator: Windows asks first, in front of `owner`, which must be the
+/// window with the keyboard (otherwise the question only flashes in the taskbar). `program` is
+/// what to start when `target` itself can't be started that way. False when it was declined or
+/// didn't work.
+pub fn open_as_admin(target: &str, program: Option<(std::path::PathBuf, String)>, owner: isize) -> bool {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let start = |file: &str, args: &str, quiet: bool| {
+        let (file, args) = (HSTRING::from(file), HSTRING::from(args));
+        let mut i = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: if quiet { SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI } else { SEE_MASK_NOASYNC },
+            hwnd: HWND(owner as *mut _),
+            lpVerb: w!("runas"),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: if args.is_empty() { PCWSTR::null() } else { PCWSTR(args.as_ptr()) },
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut i) }
+    };
+    match start(target, "", true) {
+        Ok(()) => true,
+        // "No" is an answer: don't ask a second time.
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => false,
+        // This time Windows says what is wrong.
+        Err(_) => match program {
+            Some((exe, args)) => start(&exe.display().to_string(), &args, false).is_ok(),
+            None => start(target, "", false).is_ok(),
+        },
+    }
+}
+
 pub fn search_online(term: &str) {
     let q: String = term
         .bytes()

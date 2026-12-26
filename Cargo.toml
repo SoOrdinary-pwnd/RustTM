@@ -6,7 +6,7 @@ members = [".", "installer", "shellext", "packaging"]
 default-members = ["."]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 license = "MIT"
 
@@ -117,6 +117,8 @@ features = [
     "Win32_System_Diagnostics_Etw",
     "Win32_System_Time",
     "Win32_Globalization",
+    # Which Store apps can run as administrator.
+    "ApplicationModel",
 ]
 
 [build-dependencies]

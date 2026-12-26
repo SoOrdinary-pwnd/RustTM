@@ -981,7 +981,7 @@ fn search(cx: &mut Cx, r: Rect, f: &Frame, st: &mut PagesUi, wake: &mut Wake) {
         }
     });
     scrollbar(p, area, n, H, st);
-    let tip = if h.indexing { "Reading your files…" } else { "Enter opens · Ctrl+Enter shows in folder · Esc closes" };
+    let tip = if h.indexing { "Reading your files…" } else { "Enter opens · Ctrl+Shift+Enter as administrator · Right-click for more" };
     footer(cx, r, tip, f, r.max.x);
 }
 

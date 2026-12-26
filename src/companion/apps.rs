@@ -159,6 +159,11 @@ pub fn is_url(t: &str) -> bool {
 
 /// The program behind an app from Start, with its arguments. `None` for Store apps. Needs COM.
 pub fn program_of(target: &str) -> Option<(std::path::PathBuf, String)> {
+    linked(target).filter(|(p, _)| p.to_string_lossy().to_lowercase().ends_with(".exe"))
+}
+
+/// What an app from Start leads to, with its arguments. `None` for Store apps. Needs COM.
+fn linked(target: &str) -> Option<(std::path::PathBuf, String)> {
     if !target.to_lowercase().starts_with("shell:appsfolder\\") {
         return None;
     }
@@ -170,7 +175,7 @@ pub fn program_of(target: &str) -> Option<(std::path::PathBuf, String)> {
             CoTaskMemFree(Some(p.0 as *const c_void));
             s
         };
-        let exe = text(&PKEY_Link_TargetParsingPath).filter(|p| p.to_lowercase().ends_with(".exe"))?;
+        let exe = text(&PKEY_Link_TargetParsingPath).filter(|p| !p.is_empty())?;
         Some((exe.into(), text(&PKEY_Link_Arguments).unwrap_or_default()))
     }
 }
@@ -286,6 +291,53 @@ pub fn program_name(path: &str) -> String {
     p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
 }
 
+/// Files Windows can start as administrator.
+fn admin_file(p: &Path) -> bool {
+    p.extension().is_some_and(|e| ["exe", "bat", "cmd", "msc"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// A Store app that is a normal desktop program inside (Terminal, PowerShell 7 …), as its
+/// manifest says. The others can't run as administrator.
+fn full_trust(manifest: &str) -> bool {
+    let m = manifest.to_lowercase();
+    m.contains("windows.fulltrustapplication") || m.contains("mediumil")
+}
+
+/// Can this be started as administrator? Needs COM.
+pub fn can_admin(target: &str) -> bool {
+    let t = target.trim().trim_matches('"');
+    let lower = t.to_lowercase();
+    if let Some(id) = lower.starts_with("shell:appsfolder\\").then(|| &t["shell:AppsFolder\\".len()..]) {
+        if let Some((p, _)) = linked(t) {
+            return admin_file(&p);
+        }
+        let manifest = windows::ApplicationModel::AppInfo::GetFromAppUserModelId(&HSTRING::from(id))
+            .and_then(|a| a.Package())
+            .and_then(|p| p.InstalledPath())
+            .ok()
+            .and_then(|d| std::fs::read_to_string(Path::new(&d.to_string()).join("AppxManifest.xml")).ok());
+        return manifest.is_some_and(|m| full_trust(&m));
+    }
+    let p = Path::new(t);
+    if lower.ends_with(".lnk") {
+        return crate::sys::fileinfo::resolve_shortcut(p).is_some_and(|(p, _)| admin_file(&p));
+    }
+    p.is_absolute() && admin_file(p) && p.exists()
+}
+
+/// Open a dock item as administrator. `owner` is our window that has the keyboard; when the
+/// question is answered with "No" it goes back to `prev`.
+pub fn launch_admin(target: &str, owner: isize, prev: isize) {
+    super::launch::allow_foreground();
+    let target = target.trim().trim_matches('"').to_string();
+    let _ = std::thread::Builder::new().name("companion-admin".into()).spawn(move || {
+        let _com = ComGuard::new();
+        if !crate::sys::winutil::open_as_admin(&target, linked(&target), owner) {
+            super::host::return_from(owner, prev);
+        }
+    });
+}
+
 /// Open a dock item. `claude_override` is the user's custom target for the Claude button.
 pub fn launch(target: &str, claude_override: &str) {
     super::launch::allow_foreground();
@@ -303,4 +355,24 @@ pub fn launch(target: &str, claude_override: &str) {
             unsafe { CoUninitialize() };
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn as_administrator() {
+        let _com = ComGuard::new();
+        assert!(can_admin(r"C:\Windows\System32\cmd.exe"));
+        assert!(can_admin(r"C:\Windows\System32\services.msc"));
+        assert!(!can_admin(r"C:\Windows\win.ini"));
+        assert!(!can_admin(r"C:\no such folder\x.exe"));
+        assert!(!can_admin("https://example.com/a.exe"));
+        assert!(!can_admin("ms-settings:") && !can_admin(RUSTTM_TARGET) && !can_admin(CLAUDE_TARGET));
+        // Windows PowerShell, as Start lists it.
+        assert!(can_admin(r"shell:AppsFolder\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"));
+        assert!(full_trust(r#"<Application EntryPoint="Windows.FullTrustApplication">"#));
+        assert!(!full_trust(r#"<Application EntryPoint="Calculator.App">"#));
+    }
 }

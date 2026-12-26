@@ -230,6 +230,8 @@ pub struct Output {
     /// Dock tiles of the user's shortcuts (index into the dock, window coordinates), for
     /// the right-click "Remove" menu.
     pub tiles: Vec<(usize, Rect)>,
+    /// Search results on screen, for their right-click menu.
+    pub found: Vec<(usize, Rect)>,
     pub cursor: CursorIcon,
 }
 
@@ -245,6 +247,7 @@ impl Default for Output {
             card: false,
             hot: Vec::new(),
             tiles: Vec::new(),
+            found: Vec::new(),
             cursor: CursorIcon::Default,
         }
     }
@@ -1023,6 +1026,7 @@ pub fn ui(ui: &mut Ui, st: &mut IslandUi, v: &View) -> Output {
         st.pages.slider = None;
     }
     out.hot = hits.iter().map(|(_, r)| *r).collect();
+    out.found = hits.iter().filter_map(|(b, r)| if let Btn::Hub(HubAction::SearchOpen(i)) = b { Some((*i, *r)) } else { None }).collect();
     out.tiles = hits.iter().filter_map(|(b, r)| if let Btn::Dock(i) = b { Some((*i, *r)) } else { None }).collect();
     if ready && pointer.is_some_and(|q| hit(q).is_some()) {
         out.cursor = CursorIcon::PointingHand;

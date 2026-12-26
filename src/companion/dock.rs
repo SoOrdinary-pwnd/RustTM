@@ -56,6 +56,8 @@ pub enum Ask {
     FocusList,
     /// Right-click on an app in the Start menu.
     StartItem(u64),
+    /// Start what is in [`Dock::take_admin`] as administrator.
+    Admin,
     Power(super::island::PowerAction),
     /// Look for what was typed in Start everywhere.
     StartSearch,
@@ -126,6 +128,8 @@ pub struct Dock {
     /// Something was opened whose window can't be told beforehand (from Start, settings …).
     started: Option<Instant>,
     ask: Option<Ask>,
+    /// To be started as administrator.
+    admin: Option<String>,
     host: HWND,
     pub s: Surface,
     glass: Option<Glass>,
@@ -300,6 +304,7 @@ impl Dock {
             start_data: Arc::default(),
             started: None,
             ask: None,
+            admin: None,
             host,
             s,
             glass,
@@ -1074,6 +1079,11 @@ impl Dock {
             }
             Hit::App(k) => {
                 let (_, _, target, w) = self.groups().into_iter().find(|g| g.0 == k)?;
+                // As on Windows' own taskbar.
+                if super::host::ctrl_shift() && !wins::is_uac(&target) {
+                    self.admin = Some(target);
+                    return Some(Ask::Admin);
+                }
                 match w.as_slice() {
                     [] => self.launch(k, &target),
                     [one] => self.toggle(*one, h),
@@ -1388,7 +1398,7 @@ impl Dock {
             s.s.request(super::surface::after(w));
         }
         match out.click {
-            Some(start_ui::Hit::App(id)) => self.start_open(id),
+            Some(start_ui::Hit::App(id)) => asks.extend(self.start_open(id)),
             Some(start_ui::Hit::Settings) => {
                 self.open_from_start("ms-settings:");
             }
@@ -1404,9 +1414,20 @@ impl Dock {
     }
 
     /// Open an app from the menu; its window pours out of the Start button.
-    fn start_open(&mut self, id: u64) {
-        let Some(a) = self.start.as_ref().and_then(|s| s.apps.get(&id)).cloned() else { return };
+    /// With Ctrl+Shift held: as administrator, like in Windows' own Start menu.
+    fn start_open(&mut self, id: u64) -> Option<Ask> {
+        let a = self.start.as_ref().and_then(|s| s.apps.get(&id)).cloned()?;
+        if super::host::ctrl_shift() {
+            self.admin = Some(a.target);
+            self.close_start();
+            return Some(Ask::Admin);
+        }
         self.open_from_start(&a.target);
+        None
+    }
+
+    pub fn take_admin(&mut self) -> Option<String> {
+        self.admin.take()
     }
 
     fn open_from_start(&mut self, target: &str) {
@@ -1432,7 +1453,7 @@ impl Dock {
             0x28 | 0x09 if searching => s.selected = if s.selected >= last { 0 } else { s.selected + 1 },
             0x0D if searching => {
                 match s.all.get(s.selected).map(|t| t.id) {
-                    Some(id) => self.start_open(id),
+                    Some(id) => self.ask = self.start_open(id),
                     None => {
                         self.close_start();
                         self.ask = Some(Ask::StartSearch);
